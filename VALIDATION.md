@@ -1,8 +1,27 @@
-# Validazione R2
+# Validazione R3
 
-Data: 20 luglio 2026
+Stato: **PRONTA PER TEST UTENTE — NON ANCORA VALIDATA**
 
-## Test automatici
+Baseline precedente: **Rubra Image Forge R2 v0.2.0 VALIDATA**.
+
+## Definizione di BassAura usata dalla build
+
+BassAura è l'interpolazione **GIMP/GEGL LoHalo**.
+
+La build deve invocare esplicitamente:
+
+```text
+scale-size ... sampler=lohalo
+```
+
+Sono condizioni bloccanti:
+
+- uso di Lanczos, bicubica o NoHalo al posto di LoHalo;
+- fallback automatico a Pillow;
+- etichetta BassAura senza tracciamento del backend;
+- applicazione automatica di sharpen o micro-contrasto presentata come parte di BassAura.
+
+## Controlli automatici
 
 Comando:
 
@@ -10,50 +29,69 @@ Comando:
 python -m pytest -q
 ```
 
-Esito: **16 test superati**.
+Esito della build: **25 test superati**.
 
-Copertura verificata:
+Copertura:
 
-- estensioni case-insensitive;
-- filtri inclusivi, esclusivi, glob e rifiuto regex non valide;
-- rilevamento alpha reale, duplicati SHA-256 e immagini corrotte;
-- esclusione della cartella output interna alla sorgente;
-- rifiuto di cartelle sorgente sovrapposte;
-- collisioni appiattite e versionamento `__vN`;
-- separazione destinazioni per sorgenti differenti;
-- sicurezza della politica overwrite nelle collisioni batch;
-- conversione Pillow di immagini RGB e RGBA;
-- conservazione di dimensioni e trasparenza;
-- politica duplicati `first`;
-- rifiuto dei sorgenti cambiati dopo il preflight;
-- rifiuto di destinazioni comparse dopo il preflight;
-- eliminazione di output più grandi quando richiesto;
-- annullamento prima dell'avvio dei job;
-- errore esplicito quando cwebp è richiesto ma assente;
-- rifiuto assoluto quando la destinazione coincide con il sorgente.
+- regressione completa R1/R2;
+- individuazione e probe operativo dell'eseguibile GEGL;
+- contratto CLI obbligatorio con `sampler=lohalo`;
+- rifiuto di un motore che non supporta LoHalo;
+- mantenimento del rapporto d'aspetto;
+- centratura senza secondo ridimensionamento;
+- input file singolo e cartelle;
+- rifiuto di sorgenti sovrapposte;
+- checkerboard chiaro trasformato in alpha reale;
+- conservazione di dettagli bianchi racchiusi nel soggetto;
+- classificazione preflight;
+- rimozione di un bordo uniforme colorato;
+- preservazione alpha esistente;
+- conversione WebP 256×256;
+- verifica alpha minimo 0;
+- tracciamento motore/versione/percorso;
+- duplicati e collisioni;
+- verifica SHA-256;
+- blocco di sorgenti modificate;
+- pubblicazione atomica;
+- conversione standard R2 senza regressioni.
 
-## Smoke test UI
+## Limite del test automatico
 
-La finestra Tkinter R2 è stata costruita e avviata in ambiente virtual display (`xvfb`) senza eccezioni.
+L'ambiente di build non contiene GIMP/GEGL. I test usano un eseguibile controllato che verifica la sintassi e rifiuta ogni sampler diverso da `lohalo`; non possono certificare l'identità pixel-per-pixel con una specifica installazione GIMP.
 
-## Conversione reale di riferimento
+La resa BassAura reale deve quindi essere validata su Windows con GEGL incluso in GIMP.
 
-Il motore Pillow è stato eseguito sulle sei immagini PNG presenti nella cartella `arts/` del repository upstream `webp-converter-4.1.0`.
+## Test utente richiesti
 
-Esito effettivo:
+Prima della conversione, premere **Rileva e testa** nella scheda Token e verificare che il rapporto indichi `GEGL LoHalo`.
 
-- file analizzati: 6;
-- errori preflight: 0;
-- file convertiti: 6;
-- errori conversione: 0;
-- peso sorgenti: 210.284 byte;
-- peso output: 423.860 byte;
-- variazione: +213.576 byte (`-101,57%` di risparmio).
+1. installare o individuare GIMP/GEGL;
+2. premere **Rileva e testa** e verificare “BassAura verificata”;
+3. elaborare la PNG Arena Rubra 1254×1254 allegata;
+4. verificare output WebP 256×256;
+5. verificare alpha 0 reale;
+6. confrontare il ridimensionamento con GIMP impostato manualmente su BassAura/LoHalo;
+7. controllare bordi su fondi chiaro e scuro;
+8. provare una cartella batch;
+9. provare un sorgente già trasparente;
+10. esportare il CSV di conversione e verificare:
 
-Il caso di prova dimostra anche che WebP non è sempre più piccolo di PNG: con l'opzione **Mantieni WebP anche se più grande** disattivata, R2 elimina il temporaneo e non pubblica l'output. Dimensioni e integrità dei sei WebP sono state verificate; i rapporti JSON e CSV sono stati esportati correttamente e nessun sorgente è stato modificato.
+```text
+token_preset = BassAura
+token_resize_engine = GEGL LoHalo
+backend_used = gegl-lohalo + pillow-webp
+```
 
-## Limiti della validazione
+## Condizioni bloccanti
 
-- non è stato eseguito un test manuale interattivo su Windows 11;
-- il backend cwebp non era installato nell'ambiente di validazione, quindi è stata verificata la gestione della sua assenza ma non una codifica reale tramite quel binario;
-- la qualità visiva lossy va valutata sugli asset reali di Arena Rubra.
+R3 non deve essere validata quando:
+
+- GEGL non supera il probe LoHalo;
+- il rapporto non indica il motore reale;
+- lo sfondo resta opaco senza warning;
+- parti significative del soggetto vengono cancellate;
+- l'output non è 256×256 WebP;
+- non esistono pixel alpha 0 quando richiesti;
+- un sorgente viene modificato;
+- due sorgenti condividono lo stesso output;
+- anteprima e conversione finale differiscono con gli stessi parametri.

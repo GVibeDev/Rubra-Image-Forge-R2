@@ -12,6 +12,7 @@ from typing import Callable
 
 from PIL import Image, UnidentifiedImageError
 
+from .gegl_backend import GeglBackendError, probe_gegl
 from .image_info import inspect_image, sha256_file
 from .models import (
     ConversionConfig,
@@ -19,6 +20,12 @@ from .models import (
     ConversionResult,
     FileRecord,
     ScanReport,
+)
+from .token_pipeline import (
+    TokenPipelineError,
+    process_token_image,
+    save_token_webp,
+    validate_token_config,
 )
 
 ConversionProgressCallback = Callable[[int, int, str], None]
@@ -63,8 +70,19 @@ def validate_conversion(scan_report: ScanReport, config: ConversionConfig) -> Co
         raise ConversionConfigurationError("Il preflight non contiene file compatibili.")
     if scan_report.planned_count == 0:
         raise ConversionConfigurationError("Nessun file ha una destinazione pianificata.")
+    if cfg.pipeline_mode not in {"standard", "token"}:
+        raise ConversionConfigurationError(f"Modalità pipeline sconosciuta: {cfg.pipeline_mode}")
     if cfg.backend not in VALID_BACKENDS:
         raise ConversionConfigurationError(f"Backend sconosciuto: {cfg.backend}")
+    if cfg.pipeline_mode == "token":
+        try:
+            validate_token_config(cfg.token_config)
+            probe_gegl(
+                cfg.token_config.gegl_path,
+                timeout_seconds=min(cfg.token_config.gegl_timeout_seconds, 30),
+            )
+        except (TokenPipelineError, GeglBackendError) as exc:
+            raise ConversionConfigurationError(str(exc)) from exc
     if not 1 <= cfg.quality <= 100:
         raise ConversionConfigurationError("La qualità deve essere compresa tra 1 e 100.")
     if not 0 <= cfg.alpha_quality <= 100:
@@ -247,12 +265,27 @@ def _convert_record(
 
         destination.parent.mkdir(parents=True, exist_ok=True)
         temp_output = _unique_temp_path(destination)
-        backend_used = _encode_with_selected_backend(
-            record.source_path,
-            temp_output,
-            config,
-            cancel_event,
-        )
+        token_result = None
+        if config.pipeline_mode == "token":
+            if cancel_event.is_set():
+                raise ConversionCancelled("Conversione annullata.")
+            token_result = process_token_image(record.source_path, config.token_config)
+            save_token_webp(
+                token_result,
+                temp_output,
+                quality=config.quality,
+                lossless=config.lossless,
+                method=config.method,
+                metadata_policy=config.metadata_policy,
+            )
+            backend_used = "gegl-lohalo + pillow-webp"
+        else:
+            backend_used = _encode_with_selected_backend(
+                record.source_path,
+                temp_output,
+                config,
+                cancel_event,
+            )
         if cancel_event.is_set():
             raise ConversionCancelled("Conversione annullata.")
 
@@ -260,7 +293,7 @@ def _convert_record(
         if output_size <= 0:
             raise BackendExecutionError("Il backend ha prodotto un file vuoto.")
         if config.verify_output:
-            _verify_webp(temp_output, record)
+            _verify_webp(temp_output, record, config)
 
         if not config.keep_larger and output_size > record.size_bytes:
             temp_output.unlink(missing_ok=True)
@@ -273,6 +306,23 @@ def _convert_record(
                 backend_used=backend_used,
                 duration_ms=_elapsed_ms(started),
                 source_sha256=current_hash,
+                input_dimensions=(
+                    f"{token_result.input_dimensions[0]}×{token_result.input_dimensions[1]}"
+                    if token_result else record.dimensions
+                ),
+                output_dimensions=(
+                    f"{token_result.output_dimensions[0]}×{token_result.output_dimensions[1]}"
+                    if token_result else record.dimensions
+                ),
+                token_preset=token_result.preset if token_result else "",
+                background_mode_used=token_result.background_mode_used if token_result else "",
+                transparent_pixel_count=token_result.transparent_pixel_count if token_result else None,
+                transparent_percent=token_result.transparent_percent if token_result else None,
+                semi_transparent_pixel_count=token_result.semi_transparent_pixel_count if token_result else None,
+                token_warning=token_result.warning if token_result else "",
+                token_resize_engine=token_result.resize_engine if token_result else "",
+                token_resize_engine_path=token_result.resize_engine_path if token_result else "",
+                token_resize_engine_version=token_result.resize_engine_version if token_result else "",
             )
 
         # os.replace is atomic when source and destination are on the same filesystem.
@@ -291,6 +341,23 @@ def _convert_record(
             duration_ms=_elapsed_ms(started),
             source_sha256=current_hash,
             output_sha256=output_hash,
+            input_dimensions=(
+                f"{token_result.input_dimensions[0]}×{token_result.input_dimensions[1]}"
+                if token_result else record.dimensions
+            ),
+            output_dimensions=(
+                f"{token_result.output_dimensions[0]}×{token_result.output_dimensions[1]}"
+                if token_result else record.dimensions
+            ),
+            token_preset=token_result.preset if token_result else "",
+            background_mode_used=token_result.background_mode_used if token_result else "",
+            transparent_pixel_count=token_result.transparent_pixel_count if token_result else None,
+            transparent_percent=token_result.transparent_percent if token_result else None,
+            semi_transparent_pixel_count=token_result.semi_transparent_pixel_count if token_result else None,
+            token_warning=token_result.warning if token_result else "",
+            token_resize_engine=token_result.resize_engine if token_result else "",
+            token_resize_engine_path=token_result.resize_engine_path if token_result else "",
+            token_resize_engine_version=token_result.resize_engine_version if token_result else "",
         )
     except ConversionCancelled as exc:
         return ConversionResult(
@@ -303,7 +370,7 @@ def _convert_record(
             error=str(exc),
             source_sha256=current_hash or record.sha256,
         )
-    except (OSError, ValueError, UnidentifiedImageError, BackendExecutionError) as exc:
+    except (OSError, ValueError, UnidentifiedImageError, BackendExecutionError, TokenPipelineError) as exc:
         return ConversionResult(
             source_path=record.source_path,
             output_path=destination,
@@ -491,19 +558,29 @@ def _prepare_png_input(source: Path, destination: Path) -> None:
         raise BackendExecutionError(f"Preparazione input per cwebp: {exc}") from exc
 
 
-def _verify_webp(path: Path, record: FileRecord) -> None:
+def _verify_webp(path: Path, record: FileRecord, config: ConversionConfig) -> None:
     try:
         width, height, _mode, has_transparency = inspect_image(path)
         with Image.open(path) as image:
             if image.format != "WEBP":
                 raise BackendExecutionError("Il file prodotto non è riconosciuto come WebP.")
-        if record.width is not None and record.height is not None:
-            if (width, height) != (record.width, record.height):
+        if config.pipeline_mode == "token":
+            expected = config.token_config.output_size
+            if (width, height) != (expected, expected):
                 raise BackendExecutionError(
-                    f"Dimensioni output inattese: {width}×{height}, previste {record.width}×{record.height}."
+                    f"Dimensioni token inattese: {width}×{height}, previste {expected}×{expected}."
                 )
-        if record.has_transparency is True and has_transparency is not True:
-            raise BackendExecutionError("Il canale alpha è stato perso durante la conversione.")
+            if config.token_config.require_transparency and has_transparency is not True:
+                raise BackendExecutionError("La modalità Token non ha prodotto alpha reale.")
+        else:
+            if record.width is not None and record.height is not None:
+                if (width, height) != (record.width, record.height):
+                    raise BackendExecutionError(
+                        f"Dimensioni output inattese: {width}×{height}, "
+                        f"previste {record.width}×{record.height}."
+                    )
+            if record.has_transparency is True and has_transparency is not True:
+                raise BackendExecutionError("Il canale alpha è stato perso durante la conversione.")
     except (OSError, ValueError, UnidentifiedImageError) as exc:
         if isinstance(exc, BackendExecutionError):
             raise

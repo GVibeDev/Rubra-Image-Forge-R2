@@ -73,7 +73,7 @@ def _requested_destination(
     if config.preserve_structure:
         relative_parent = record.relative_path.parent
         parts: list[str | Path] = []
-        if config.include_root_name:
+        if config.include_root_name and record.source_root.is_dir():
             parts.append(root_labels[record.source_root])
         if str(relative_parent) not in ("", "."):
             parts.append(relative_parent)

@@ -6,6 +6,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from PIL import Image, ImageOps, ImageTk, UnidentifiedImageError
+
 from .converter import (
     ConversionConfigurationError,
     convert_images,
@@ -13,7 +15,8 @@ from .converter import (
     validate_conversion,
 )
 from .filters import FilterConfigurationError
-from .models import ConversionConfig, ConversionReport, ScanConfig, ScanReport
+from .gegl_backend import GeglBackendError, find_gegl, probe_gegl
+from .models import ConversionConfig, ConversionReport, FileRecord, ScanConfig, ScanReport, TokenConfig
 from .reports import (
     export_conversion_csv,
     export_conversion_json,
@@ -21,13 +24,14 @@ from .reports import (
     export_scan_json,
 )
 from .scanner import ScanConfigurationError, scan_images
+from .token_pipeline import TokenPipelineError, checkerboard_preview, process_token_image
 from .utils import human_bytes
 
 
 class RubraImageForgeApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Rubra Image Forge — R2 Conversion Engine")
+        self.title("Rubra Image Forge — R3 Token Pipeline Foundation")
         self.geometry("1540x900")
         self.minsize(1180, 740)
 
@@ -40,7 +44,7 @@ class RubraImageForgeApp(tk.Tk):
 
         # Preflight settings.
         self.output_var = tk.StringVar()
-        self.extensions_var = tk.StringVar(value="png;jpg;jpeg;bmp;tif;tiff")
+        self.extensions_var = tk.StringVar(value="png;jpg;jpeg;webp;bmp;tif;tiff")
         self.include_substrings_var = tk.StringVar()
         self.exclude_substrings_var = tk.StringVar()
         self.include_globs_var = tk.StringVar()
@@ -67,6 +71,25 @@ class RubraImageForgeApp(tk.Tk):
         self.verify_output_var = tk.BooleanVar(value=True)
         self.workers_var = tk.IntVar(value=4)
 
+        # R3 Token pipeline settings.
+        self.pipeline_var = tk.StringVar(value="standard")
+        self.token_preset_var = tk.StringVar(value="BassAura (GIMP/GEGL LoHalo)")
+        self.token_size_var = tk.IntVar(value=256)
+        self.token_background_mode_var = tk.StringVar(value="auto_border")
+        self.token_white_threshold_var = tk.IntVar(value=240)
+        self.token_neutral_tolerance_var = tk.IntVar(value=14)
+        self.token_background_distance_var = tk.IntVar(value=28)
+        self.token_feather_var = tk.DoubleVar(value=0.65)
+        self.token_defringe_var = tk.IntVar(value=80)
+        self.token_gegl_path_var = tk.StringVar()
+        self.token_gegl_status_var = tk.StringVar(value="GEGL BassAura non verificato")
+        self.token_gegl_timeout_var = tk.IntVar(value=120)
+        self.token_preserve_alpha_var = tk.BooleanVar(value=True)
+        self.token_require_alpha_var = tk.BooleanVar(value=True)
+        self._record_by_item: dict[str, FileRecord] = {}
+        self._preview_source_photo: ImageTk.PhotoImage | None = None
+        self._preview_token_photo: ImageTk.PhotoImage | None = None
+
         self.status_var = tk.StringVar(value="Seleziona una o più cartelle sorgente e avvia il preflight.")
         self._build_ui()
         self.after(100, self._poll_messages)
@@ -83,7 +106,7 @@ class RubraImageForgeApp(tk.Tk):
         )
         ttk.Label(
             header,
-            text="R2 · Preflight sicuro, conversione WebP atomica e rapporto di compressione reale",
+            text="R3 · Conversione standard e pipeline Token BassAura 256×256 con alpha reale",
         ).grid(row=0, column=1, sticky="w", padx=(14, 0))
 
         main = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
@@ -106,23 +129,40 @@ class RubraImageForgeApp(tk.Tk):
 
     def _build_controls(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+
+        mode_box = ttk.LabelFrame(parent, text="Modalità pipeline", padding=8)
+        mode_box.grid(row=0, column=0, sticky="ew")
+        mode_box.columnconfigure((0, 1), weight=1)
+        ttk.Radiobutton(
+            mode_box, text="Conversione standard", variable=self.pipeline_var,
+            value="standard", command=self._on_pipeline_change,
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Radiobutton(
+            mode_box, text="Token BassAura 256×256", variable=self.pipeline_var,
+            value="token", command=self._on_pipeline_change,
+        ).grid(row=0, column=1, sticky="w")
 
         notebook = ttk.Notebook(parent)
-        notebook.grid(row=0, column=0, sticky="nsew")
+        notebook.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         source_tab = ttk.Frame(notebook, padding=8)
         filter_tab = ttk.Frame(notebook, padding=8)
         webp_tab = ttk.Frame(notebook, padding=8)
+        token_tab = ttk.Frame(notebook, padding=8)
         notebook.add(source_tab, text="Sorgenti")
         notebook.add(filter_tab, text="Filtri")
         notebook.add(webp_tab, text="WebP")
+        notebook.add(token_tab, text="Token R3")
+        self.controls_notebook = notebook
+        self.token_tab = token_tab
 
         self._build_source_tab(source_tab)
         self._build_filter_tab(filter_tab)
         self._build_webp_tab(webp_tab)
+        self._build_token_tab(token_tab)
 
         action_box = ttk.LabelFrame(parent, text="Azioni", padding=8)
-        action_box.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        action_box.grid(row=2, column=0, sticky="ew", pady=(8, 0))
         action_box.columnconfigure(0, weight=1)
         action_box.columnconfigure(1, weight=1)
 
@@ -157,28 +197,31 @@ class RubraImageForgeApp(tk.Tk):
         ttk.Label(
             parent,
             text=(
-                "La conversione usa file temporanei univoci nella cartella di destinazione e sostituzione atomica. "
-                "Gli originali non vengono mai modificati."
+                "Gli output vengono prodotti in file temporanei univoci e pubblicati atomicamente. "
+                "La modalità Token ridimensiona, rimuove lo sfondo collegato al bordo e scrive WebP con alpha reale."
             ),
-            wraplength=405,
+            wraplength=420,
             foreground="#2F5D50",
-        ).grid(row=2, column=0, sticky="ew", pady=(9, 0))
+        ).grid(row=3, column=0, sticky="ew", pady=(9, 0))
 
     def _build_source_tab(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
-        source_box = ttk.LabelFrame(parent, text="Cartelle sorgente", padding=8)
+        source_box = ttk.LabelFrame(parent, text="File e cartelle sorgente", padding=8)
         source_box.grid(row=0, column=0, sticky="ew")
-        source_box.columnconfigure(0, weight=1)
+        source_box.columnconfigure((0, 1, 2, 3), weight=1)
         self.source_list = tk.Listbox(source_box, height=8, selectmode=tk.EXTENDED)
-        self.source_list.grid(row=0, column=0, columnspan=3, sticky="ew")
-        ttk.Button(source_box, text="Aggiungi", command=self._add_source).grid(
+        self.source_list.grid(row=0, column=0, columnspan=4, sticky="ew")
+        ttk.Button(source_box, text="Aggiungi file", command=self._add_files).grid(
             row=1, column=0, sticky="ew", pady=(6, 0)
         )
-        ttk.Button(source_box, text="Rimuovi", command=self._remove_source).grid(
-            row=1, column=1, sticky="ew", padx=6, pady=(6, 0)
+        ttk.Button(source_box, text="Aggiungi cartella", command=self._add_folder).grid(
+            row=1, column=1, sticky="ew", padx=(6, 0), pady=(6, 0)
         )
-        ttk.Button(source_box, text="Svuota", command=lambda: self.source_list.delete(0, tk.END)).grid(
-            row=1, column=2, sticky="ew", pady=(6, 0)
+        ttk.Button(source_box, text="Rimuovi", command=self._remove_source).grid(
+            row=1, column=2, sticky="ew", padx=(6, 0), pady=(6, 0)
+        )
+        ttk.Button(source_box, text="Svuota", command=self._clear_sources).grid(
+            row=1, column=3, sticky="ew", padx=(6, 0), pady=(6, 0)
         )
 
         output_box = ttk.LabelFrame(parent, text="Destinazione e collisioni", padding=8)
@@ -275,6 +318,68 @@ class RubraImageForgeApp(tk.Tk):
             foreground="#666666",
         ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
+    def _build_token_tab(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(1, weight=1)
+        self._labeled_combo(
+            parent,
+            0,
+            "Interpolazione",
+            self.token_preset_var,
+            ("BassAura (GIMP/GEGL LoHalo)",),
+        )
+
+        ttk.Label(parent, text="Motore GEGL:").grid(row=1, column=0, sticky="w", pady=3)
+        path_frame = ttk.Frame(parent)
+        path_frame.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=3)
+        path_frame.columnconfigure(0, weight=1)
+        ttk.Entry(path_frame, textvariable=self.token_gegl_path_var).grid(row=0, column=0, sticky="ew")
+        ttk.Button(path_frame, text="…", width=3, command=self._choose_gegl).grid(
+            row=0, column=1, padx=(4, 0)
+        )
+        ttk.Button(path_frame, text="Rileva e testa", command=self._detect_gegl).grid(
+            row=0, column=2, padx=(4, 0)
+        )
+        ttk.Label(
+            parent,
+            textvariable=self.token_gegl_status_var,
+            wraplength=390,
+            foreground="#666666",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 5))
+
+        ttk.Label(parent, text="Output:").grid(row=3, column=0, sticky="w", pady=3)
+        ttk.Label(parent, text="256×256 WebP", font=("Segoe UI", 10, "bold")).grid(
+            row=3, column=1, sticky="w", padx=(8, 0), pady=3
+        )
+        self._labeled_combo(
+            parent, 4, "Rimozione sfondo", self.token_background_mode_var,
+            ("auto_border", "auto_white", "preserve_alpha"),
+        )
+        self._labeled_spin(parent, 5, "Soglia bianco", self.token_white_threshold_var, 180, 255)
+        self._labeled_spin(parent, 6, "Tolleranza neutra", self.token_neutral_tolerance_var, 0, 80)
+        self._labeled_spin(parent, 7, "Distanza colore bordo", self.token_background_distance_var, 1, 100)
+        ttk.Label(parent, text="Feather bordo:").grid(row=8, column=0, sticky="w", pady=3)
+        ttk.Spinbox(
+            parent, textvariable=self.token_feather_var, from_=0.0, to=4.0, increment=0.05
+        ).grid(row=8, column=1, sticky="ew", padx=(8, 0), pady=3)
+        self._labeled_spin(parent, 9, "Decontaminazione %", self.token_defringe_var, 0, 100)
+        self._labeled_spin(parent, 10, "Timeout GEGL (s)", self.token_gegl_timeout_var, 5, 600)
+        ttk.Checkbutton(
+            parent, text="Preserva alpha già presente", variable=self.token_preserve_alpha_var
+        ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(7, 0))
+        ttk.Checkbutton(
+            parent, text="Richiedi almeno un pixel alpha 0", variable=self.token_require_alpha_var
+        ).grid(row=12, column=0, columnspan=2, sticky="w")
+        ttk.Label(
+            parent,
+            text=(
+                "BassAura è il sampler LoHalo reale di GIMP/GEGL: non è bicubica, NoHalo o Lanczos. "
+                "R3 non applica contrasto o nitidezza aggiuntiva e non usa fallback silenziosi. "
+                "auto_border campiona i bordi; auto_white rimuove bianchi collegati al bordo."
+            ),
+            wraplength=390,
+            foreground="#2F5D50",
+        ).grid(row=13, column=0, columnspan=2, sticky="w", pady=(10, 0))
+
     def _build_results(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(1, weight=1)
@@ -298,40 +403,55 @@ class RubraImageForgeApp(tk.Tk):
         for index, variable in enumerate(self.summary_vars.values()):
             row, column = divmod(index, 5)
             ttk.Label(summary, textvariable=variable, anchor="center", relief="groove", padding=5).grid(
-                row=row,
-                column=column,
-                sticky="ew",
-                padx=(0 if column == 0 else 4, 0),
-                pady=(0 if row == 0 else 4, 0),
+                row=row, column=column, sticky="ew",
+                padx=(0 if column == 0 else 4, 0), pady=(0 if row == 0 else 4, 0),
             )
 
         notebook = ttk.Notebook(parent)
         notebook.grid(row=1, column=0, sticky="nsew")
+        self.results_notebook = notebook
         files_tab = ttk.Frame(notebook)
+        preview_tab = ttk.Frame(notebook, padding=8)
         dup_tab = ttk.Frame(notebook)
         issues_tab = ttk.Frame(notebook)
         conversion_tab = ttk.Frame(notebook)
         notebook.add(files_tab, text="Preflight")
+        notebook.add(preview_tab, text="Anteprima Token")
         notebook.add(dup_tab, text="Duplicati")
         notebook.add(issues_tab, text="Problemi e avvisi")
         notebook.add(conversion_tab, text="Conversione")
 
         self.file_tree = self._make_tree(
             files_tab,
-            columns=("state", "source", "type", "size", "dimensions", "alpha", "hash", "duplicate", "collision", "output"),
+            columns=("state", "source", "type", "size", "dimensions", "alpha", "token", "confidence", "hash", "duplicate", "collision", "output"),
             headings={
-                "state": "Stato",
-                "source": "Sorgente",
-                "type": "Tipo",
-                "size": "Peso",
-                "dimensions": "Dimensioni",
-                "alpha": "Alpha",
-                "hash": "SHA-256",
-                "duplicate": "Duplicato",
-                "collision": "Collisione",
-                "output": "Destinazione",
+                "state": "Stato", "source": "Sorgente", "type": "Tipo", "size": "Peso",
+                "dimensions": "Dimensioni", "alpha": "Alpha", "token": "Sfondo token",
+                "confidence": "Conf.", "hash": "SHA-256", "duplicate": "Duplicato",
+                "collision": "Collisione", "output": "Destinazione",
             },
-            widths={"state": 95, "source": 330, "type": 65, "size": 90, "dimensions": 95, "alpha": 60, "hash": 110, "duplicate": 85, "collision": 85, "output": 360},
+            widths={
+                "state": 90, "source": 310, "type": 65, "size": 85, "dimensions": 95,
+                "alpha": 60, "token": 135, "confidence": 65, "hash": 110, "duplicate": 80,
+                "collision": 80, "output": 330,
+            },
+        )
+        self.file_tree.bind("<<TreeviewSelect>>", self._on_file_selected)
+
+        preview_tab.columnconfigure((0, 1), weight=1)
+        preview_tab.rowconfigure(1, weight=1)
+        ttk.Label(preview_tab, text="Sorgente", font=("Segoe UI", 11, "bold")).grid(row=0, column=0)
+        ttk.Label(preview_tab, text="Token BassAura", font=("Segoe UI", 11, "bold")).grid(row=0, column=1)
+        self.preview_source_label = ttk.Label(preview_tab, anchor="center", relief="groove")
+        self.preview_source_label.grid(row=1, column=0, sticky="nsew", padx=(0, 4), pady=(6, 0))
+        self.preview_token_label = ttk.Label(preview_tab, anchor="center", relief="groove")
+        self.preview_token_label.grid(row=1, column=1, sticky="nsew", padx=(4, 0), pady=(6, 0))
+        self.preview_info_var = tk.StringVar(value="Seleziona un file dal preflight.")
+        ttk.Label(preview_tab, textvariable=self.preview_info_var, wraplength=850).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
+        ttk.Button(preview_tab, text="Aggiorna anteprima", command=self._refresh_selected_preview).grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0)
         )
 
         dup_tab.columnconfigure(0, weight=1)
@@ -346,20 +466,19 @@ class RubraImageForgeApp(tk.Tk):
 
         self.conversion_tree = self._make_tree(
             conversion_tab,
-            columns=("status", "source", "output", "source_size", "output_size", "saved", "ratio", "backend", "duration", "error"),
+            columns=("status", "source", "output", "dimensions", "transparent", "source_size", "output_size", "saved", "ratio", "backend", "duration", "warning", "error"),
             headings={
-                "status": "Stato",
-                "source": "Sorgente",
-                "output": "Output",
-                "source_size": "Prima",
-                "output_size": "Dopo",
-                "saved": "Risparmio",
-                "ratio": "%",
-                "backend": "Backend",
-                "duration": "Tempo",
-                "error": "Errore",
+                "status": "Stato", "source": "Sorgente", "output": "Output",
+                "dimensions": "Dimensioni", "transparent": "Alpha 0 %",
+                "source_size": "Prima", "output_size": "Dopo", "saved": "Risparmio",
+                "ratio": "%", "backend": "Backend", "duration": "Tempo",
+                "warning": "Avviso token", "error": "Errore",
             },
-            widths={"status": 120, "source": 280, "output": 300, "source_size": 85, "output_size": 85, "saved": 90, "ratio": 70, "backend": 75, "duration": 75, "error": 360},
+            widths={
+                "status": 110, "source": 260, "output": 280, "dimensions": 100,
+                "transparent": 80, "source_size": 80, "output_size": 80, "saved": 85,
+                "ratio": 65, "backend": 130, "duration": 75, "warning": 260, "error": 320,
+            },
         )
 
     @staticmethod
@@ -415,19 +534,87 @@ class RubraImageForgeApp(tk.Tk):
             row=row, column=1, sticky="ew", padx=(8, 0), pady=3
         )
 
-    def _add_source(self) -> None:
+    def _add_files(self) -> None:
+        files = filedialog.askopenfilenames(
+            title="Seleziona immagini sorgente",
+            filetypes=(
+                ("Immagini", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"),
+                ("Tutti i file", "*.*"),
+            ),
+        )
+        self._append_sources(files)
+
+    def _add_folder(self) -> None:
         directory = filedialog.askdirectory(title="Seleziona cartella sorgente")
-        if not directory:
-            return
-        current = set(self.source_list.get(0, tk.END))
-        if directory not in current:
-            self.source_list.insert(tk.END, directory)
-        if not self.output_var.get():
-            self.output_var.set(str(Path(directory).parent / "webp-output"))
+        if directory:
+            self._append_sources((directory,))
+
+    def _add_source(self) -> None:
+        self._add_folder()
+
+    def _append_sources(self, values: tuple[str, ...] | list[str]) -> None:
+        current = {self.source_list.get(index).casefold() for index in range(self.source_list.size())}
+        first_path: Path | None = None
+        for raw in values:
+            resolved = str(Path(raw).resolve())
+            if resolved.casefold() not in current:
+                self.source_list.insert(tk.END, resolved)
+                current.add(resolved.casefold())
+                first_path = first_path or Path(resolved)
+        if first_path and not self.output_var.get():
+            base = first_path.parent if first_path.is_file() else first_path.parent
+            self.output_var.set(str(base / "webp-output"))
+        self._invalidate_preflight("Le sorgenti sono cambiate.")
 
     def _remove_source(self) -> None:
+        changed = bool(self.source_list.curselection())
         for index in reversed(self.source_list.curselection()):
             self.source_list.delete(index)
+        if changed:
+            self._invalidate_preflight("Le sorgenti sono cambiate.")
+
+    def _clear_sources(self) -> None:
+        if self.source_list.size():
+            self.source_list.delete(0, tk.END)
+            self._invalidate_preflight("Le sorgenti sono state svuotate.")
+
+    def _on_pipeline_change(self) -> None:
+        if self.pipeline_var.get() == "token":
+            self.backend_var.set("pillow")
+            self.quality_var.set(88)
+            self.alpha_quality_var.set(100)
+            self.method_var.set(6)
+            self.keep_larger_var.set(True)
+            self.controls_notebook.select(self.token_tab)
+            configured = Path(self.token_gegl_path_var.get()) if self.token_gegl_path_var.get().strip() else None
+            found = find_gegl(configured)
+            if found:
+                self.token_gegl_path_var.set(str(found))
+                self.token_gegl_status_var.set(f"GEGL rilevato: {found}. Usa ‘Rileva e testa’ per verificare LoHalo.")
+            else:
+                self.token_gegl_status_var.set(
+                    "GEGL non trovato. Seleziona gegl.exe/gegl-0.4.exe dalla cartella bin di GIMP."
+                )
+            self.status_var.set("Modalità Token BassAura/LoHalo: esegui un nuovo preflight.")
+        else:
+            self.status_var.set("Conversione standard: esegui un nuovo preflight.")
+        self._invalidate_preflight("La modalità pipeline è cambiata.")
+
+    def _invalidate_preflight(self, reason: str) -> None:
+        if not hasattr(self, "scan_button"):
+            return
+        self.report = None
+        self.conversion_report = None
+        self.convert_button.configure(state=tk.DISABLED)
+        self.export_scan_json_button.configure(state=tk.DISABLED)
+        self.export_scan_csv_button.configure(state=tk.DISABLED)
+        self.export_conversion_json_button.configure(state=tk.DISABLED)
+        self.export_conversion_csv_button.configure(state=tk.DISABLED)
+        if hasattr(self, "file_tree"):
+            self.file_tree.delete(*self.file_tree.get_children())
+            self.conversion_tree.delete(*self.conversion_tree.get_children())
+            self._record_by_item.clear()
+        self.status_var.set(reason + " Esegui Analizza.")
 
     def _choose_output(self) -> None:
         directory = filedialog.askdirectory(title="Seleziona cartella di destinazione")
@@ -451,6 +638,33 @@ class RubraImageForgeApp(tk.Tk):
             self.cwebp_status_var.set(f"cwebp rilevato: {found}")
         else:
             self.cwebp_status_var.set("cwebp non trovato; Pillow resta disponibile")
+
+    def _choose_gegl(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Seleziona GEGL incluso in GIMP",
+            filetypes=(
+                ("GEGL", "gegl.exe gegl-0.4.exe gegl gegl-0.4"),
+                ("Eseguibili", "*.exe"),
+                ("Tutti i file", "*.*"),
+            ),
+        )
+        if path:
+            self.token_gegl_path_var.set(path)
+            self._detect_gegl()
+
+    def _detect_gegl(self) -> None:
+        configured = Path(self.token_gegl_path_var.get()) if self.token_gegl_path_var.get().strip() else None
+        try:
+            probe = probe_gegl(configured, timeout_seconds=30, use_cache=False)
+        except GeglBackendError as exc:
+            self.token_gegl_status_var.set(f"BassAura non disponibile: {exc}")
+            messagebox.showerror("Motore BassAura non disponibile", str(exc))
+            return
+        self.token_gegl_path_var.set(str(probe.executable))
+        self.token_gegl_status_var.set(
+            f"BassAura verificata: {probe.label} · {probe.executable}"
+        )
+        self._invalidate_preflight("Il motore BassAura è stato configurato.")
 
     def _start_scan(self) -> None:
         if self._scan_thread and self._scan_thread.is_alive():
@@ -500,17 +714,25 @@ class RubraImageForgeApp(tk.Tk):
         if config.duplicate_policy == "first":
             duplicate_skips = sum(max(0, len(group.files) - 1) for group in self.report.duplicate_groups)
         overwrite_count = sum(1 for record in self.report.records if record.destination_status == "overwrite")
+        pipeline_text = (
+            f"Token BassAura {config.token_config.output_size}×{config.token_config.output_size} · "
+            f"sfondo {config.token_config.background_mode}"
+            if config.pipeline_mode == "token"
+            else "Conversione standard"
+        )
+        backend_text = "GEGL LoHalo (resize) + Pillow (alpha/WebP)" if config.pipeline_mode == "token" else config.backend
         text = (
             f"File pianificati: {self.report.planned_count}\n"
             f"Peso sorgenti pianificate: {human_bytes(self.report.planned_bytes)}\n"
-            f"Backend: {config.backend}\n"
-            f"Modalità: {'lossless' if config.lossless else f'lossy qualità {config.quality}'}\n"
+            f"Pipeline: {pipeline_text}\n"
+            f"Backend: {backend_text}\n"
+            f"Modalità WebP: {'lossless' if config.lossless else f'lossy qualità {config.quality}'}\n"
             f"Alpha: {config.alpha_quality} · Metodo: {config.method}\n"
             f"Sovrascritture previste: {overwrite_count}\n"
             f"Duplicati da saltare: {duplicate_skips}\n\n"
             "Gli originali non verranno modificati. Confermi la conversione?"
         )
-        if not messagebox.askyesno("Conferma conversione WebP", text, icon="warning"):
+        if not messagebox.askyesno("Conferma conversione", text, icon="warning"):
             return
 
         self.conversion_report = None
@@ -580,7 +802,7 @@ class RubraImageForgeApp(tk.Tk):
     def _build_scan_config(self) -> ScanConfig:
         sources = tuple(Path(v) for v in self.source_list.get(0, tk.END))
         if not sources:
-            raise ValueError("Seleziona almeno una cartella sorgente.")
+            raise ValueError("Seleziona almeno un file o una cartella sorgente.")
         if not self.output_var.get().strip():
             raise ValueError("Seleziona la cartella di destinazione.")
         extensions = frozenset(self._split_values(self.extensions_var.get()))
@@ -597,6 +819,8 @@ class RubraImageForgeApp(tk.Tk):
             exclude_globs=tuple(self._split_values(self.exclude_globs_var.get())),
             regex_pattern=self.regex_var.get(),
             collision_policy=self.collision_var.get(),
+            pipeline_mode=self.pipeline_var.get(),
+            token_config=self._build_token_config(),
         )
 
     def _build_conversion_config(self) -> ConversionConfig:
@@ -615,19 +839,89 @@ class RubraImageForgeApp(tk.Tk):
                 verify_output=self.verify_output_var.get(),
                 workers=int(self.workers_var.get()),
                 cwebp_path=Path(self.cwebp_path_var.get()) if self.cwebp_path_var.get().strip() else None,
+                pipeline_mode=self.pipeline_var.get(),
+                token_config=self._build_token_config(),
             )
         except (TypeError, ValueError, tk.TclError) as exc:
             raise ValueError(f"Impostazioni WebP non valide: {exc}") from exc
+
+    def _build_token_config(self) -> TokenConfig:
+        try:
+            return TokenConfig(
+                preset="bassaura",
+                output_size=int(self.token_size_var.get()),
+                background_mode=self.token_background_mode_var.get(),
+                white_threshold=int(self.token_white_threshold_var.get()),
+                neutral_tolerance=int(self.token_neutral_tolerance_var.get()),
+                background_distance=int(self.token_background_distance_var.get()),
+                feather_radius=float(self.token_feather_var.get()),
+                defringe_strength=int(self.token_defringe_var.get()),
+                preserve_existing_alpha=self.token_preserve_alpha_var.get(),
+                require_transparency=self.token_require_alpha_var.get(),
+                gegl_path=(
+                    Path(self.token_gegl_path_var.get())
+                    if self.token_gegl_path_var.get().strip()
+                    else None
+                ),
+                gegl_timeout_seconds=int(self.token_gegl_timeout_var.get()),
+            )
+        except (TypeError, ValueError, tk.TclError) as exc:
+            raise ValueError(f"Impostazioni Token non valide: {exc}") from exc
 
     @staticmethod
     def _split_values(value: str) -> list[str]:
         return [item.strip() for item in value.split(";") if item.strip()]
 
+    def _on_file_selected(self, _event: tk.Event | None = None) -> None:
+        self._refresh_selected_preview()
+
+    def _refresh_selected_preview(self) -> None:
+        selection = self.file_tree.selection()
+        if not selection:
+            return
+        record = self._record_by_item.get(selection[0])
+        if record is None or not record.readable:
+            return
+        try:
+            with Image.open(record.source_path) as source:
+                source.load()
+                source_rgba = source.convert("RGBA")
+            source_preview = checkerboard_preview(source_rgba, (360, 360))
+            self._preview_source_photo = ImageTk.PhotoImage(source_preview)
+            self.preview_source_label.configure(image=self._preview_source_photo)
+
+            if self.pipeline_var.get() == "token":
+                token_result = process_token_image(record.source_path, self._build_token_config())
+                token_preview = checkerboard_preview(token_result.image, (360, 360))
+                self._preview_token_photo = ImageTk.PhotoImage(token_preview)
+                self.preview_token_label.configure(image=self._preview_token_photo)
+                warning = f" · {token_result.warning}" if token_result.warning else ""
+                self.preview_info_var.set(
+                    f"{record.source_path.name} · {record.dimensions} → "
+                    f"{token_result.output_dimensions[0]}×{token_result.output_dimensions[1]} · "
+                    f"alpha 0: {token_result.transparent_percent:.2f}% · "
+                    f"resize: {token_result.resize_engine} {token_result.resize_engine_version} · "
+                    f"sfondo: {token_result.background_mode_used}{warning}"
+                )
+            else:
+                self._preview_token_photo = None
+                self.preview_token_label.configure(image="", text="Attiva la modalità Token")
+                self.preview_info_var.set(f"{record.source_path.name} · modalità standard")
+        except (OSError, ValueError, UnidentifiedImageError, TokenPipelineError) as exc:
+            self._preview_token_photo = None
+            self.preview_token_label.configure(image="", text="Anteprima non disponibile")
+            self.preview_info_var.set(f"Errore anteprima: {exc}")
+
     def _render_scan_report(self, report: ScanReport) -> None:
         self.summary_vars["files"].set(f"File: {report.compatible_count}")
         self.summary_vars["size"].set(f"Sorgenti: {human_bytes(report.total_bytes)}")
         self.summary_vars["errors"].set(f"Errori preflight: {report.error_count}")
-        self.summary_vars["alpha"].set(f"Trasparenti: {report.transparent_count}")
+        alpha_label = (
+            f"Token pronti: {report.token_ready_count}"
+            if report.config.pipeline_mode == "token"
+            else f"Trasparenti: {report.transparent_count}"
+        )
+        self.summary_vars["alpha"].set(alpha_label)
         self.summary_vars["planned"].set(f"Pianificati: {report.planned_count}")
         self.summary_vars["duplicates"].set(f"Duplicati: {len(report.duplicate_groups)}")
         self.summary_vars["collisions"].set(f"Collisioni: {len(report.collision_groups)}")
@@ -636,33 +930,42 @@ class RubraImageForgeApp(tk.Tk):
         self.summary_vars["failed"].set("Falliti: 0")
 
         self.file_tree.delete(*self.file_tree.get_children())
+        self._record_by_item.clear()
         for record in report.records:
             state = "ERRORE" if not record.readable else record.destination_status.upper()
-            self.file_tree.insert(
-                "",
-                tk.END,
+            item = self.file_tree.insert(
+                "", tk.END,
                 values=(
-                    state,
-                    str(record.source_path),
-                    record.extension,
-                    human_bytes(record.size_bytes),
+                    state, str(record.source_path), record.extension, human_bytes(record.size_bytes),
                     record.dimensions,
                     "Sì" if record.has_transparency else "No" if record.has_transparency is False else "—",
-                    record.short_hash or "—",
-                    record.duplicate_group or "—",
+                    record.token_assessment or "—",
+                    f"{record.token_confidence:.0%}" if record.token_confidence is not None else "—",
+                    record.short_hash or "—", record.duplicate_group or "—",
                     record.collision_group or "—",
                     str(record.planned_output) if record.planned_output else "—",
                 ),
             )
+            self._record_by_item[item] = record
 
         self._set_text(self.duplicate_text, self._format_duplicates(report))
         self._set_text(self.issues_text, self._format_issues(report))
         block_text = "BLOCCATO" if report.blocked else "PRONTO"
+        token_text = (
+            f", {report.token_ambiguous_count} sfondi ambigui"
+            if report.config.pipeline_mode == "token"
+            else ""
+        )
         self.status_var.set(
             f"Preflight {block_text}: {report.compatible_count} file, {report.planned_count} pianificati, "
-            f"{report.error_count} errori, {len(report.duplicate_groups)} gruppi duplicati."
+            f"{report.error_count} errori{token_text}."
         )
         self.progress.configure(value=self.progress.cget("maximum"))
+        if report.records:
+            first = self.file_tree.get_children()[0]
+            self.file_tree.selection_set(first)
+            self.file_tree.focus(first)
+            self._refresh_selected_preview()
 
     def _render_conversion_report(self, report: ConversionReport) -> None:
         self.conversion_tree.delete(*self.conversion_tree.get_children())
@@ -670,19 +973,18 @@ class RubraImageForgeApp(tk.Tk):
             saved = result.saved_bytes
             ratio = result.compression_percent
             self.conversion_tree.insert(
-                "",
-                tk.END,
+                "", tk.END,
                 values=(
-                    result.status,
-                    str(result.source_path),
+                    result.status, str(result.source_path),
                     str(result.output_path) if result.output_path else "—",
+                    result.output_dimensions or result.input_dimensions or "—",
+                    f"{result.transparent_percent:.2f}%" if result.transparent_percent is not None else "—",
                     human_bytes(result.source_size_bytes),
                     human_bytes(result.output_size_bytes) if result.output_size_bytes is not None else "—",
                     human_bytes(saved) if saved is not None and saved >= 0 else f"-{human_bytes(abs(saved))}" if saved is not None else "—",
                     f"{ratio:.1f}%" if ratio is not None else "—",
-                    result.backend_used or "—",
-                    f"{result.duration_ms} ms",
-                    result.error or "—",
+                    result.backend_used or "—", f"{result.duration_ms} ms",
+                    result.token_warning or "—", result.error or "—",
                 ),
             )
 
@@ -707,6 +1009,11 @@ class RubraImageForgeApp(tk.Tk):
         issues = self._format_issues(report.scan_report)
         if report.warnings:
             issues += "\n\nESITO CONVERSIONE\n" + "\n".join(f"- {warning}" for warning in report.warnings)
+        token_warnings = [result for result in report.results if result.token_warning]
+        if token_warnings:
+            issues += "\n\nAVVISI TOKEN\n" + "\n".join(
+                f"- {result.source_path}: {result.token_warning}" for result in token_warnings
+            )
         failures = [result for result in report.results if result.status == "failed"]
         if failures:
             issues += "\n\nERRORI CONVERSIONE\n" + "\n".join(
@@ -789,6 +1096,20 @@ class RubraImageForgeApp(tk.Tk):
             for group in report.collision_groups:
                 lines.append(f"- {group.group_id}: {group.requested_output} ({group.reason})")
                 lines.extend(f"    {path}" for path in group.files)
+            lines.append("")
+        token_records = [record for record in report.records if record.token_assessment]
+        if token_records:
+            lines.append("PREFLIGHT TOKEN")
+            for record in token_records:
+                confidence = (
+                    f"{record.token_confidence:.0%}" if record.token_confidence is not None else "—"
+                )
+                lines.append(
+                    f"- {record.source_path}: {record.token_assessment} · confidenza {confidence}"
+                )
+                if record.token_warning:
+                    lines.append(f"    {record.token_warning}")
+            lines.append("")
         if not lines:
             lines.append("Nessun problema rilevato. Il piano di conversione è coerente.")
         return "\n".join(lines)

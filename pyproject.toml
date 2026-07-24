@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rubra-image-forge"
-version = "0.2.0"
-description = "Preflight e conversione massiva sicura di asset grafici in WebP"
+version = "0.3.0"
+description = "Conversione WebP sicura e pipeline Token con GIMP/GEGL LoHalo BassAura reale"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["Pillow>=10.0,<13"]
@@ -14,4 +14,5 @@ authors = [{name = "Giovambattista / Arena Rubra"}]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"

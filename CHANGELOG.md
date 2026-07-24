@@ -1,36 +1,50 @@
 # Changelog
 
+## 0.3.0 — R3 Token Pipeline Foundation
+
+- mantiene integralmente preflight e conversion engine R2;
+- aggiunge selezione fra conversione standard e modalità Token;
+- aggiunge input singoli oltre alle cartelle batch;
+- implementa **BassAura come sampler GEGL LoHalo reale**;
+- elimina la precedente simulazione Lanczos/contrasto/sharpen;
+- nessun fallback silenzioso quando GEGL o LoHalo non sono disponibili;
+- rilevamento automatico di `gegl`, `gegl.exe` e `gegl-0.4.exe`;
+- ricerca nelle cartelle GIMP comuni su Windows;
+- percorso GEGL configurabile da UI;
+- test operativo LoHalo mediante immagine temporanea;
+- elaborazione GEGL deterministica con qualità best, CPU, un thread e OpenCL disattivato;
+- resize proporzionale e centratura su canvas trasparente 256×256 senza secondo resampling;
+- riconoscimento di sorgenti già trasparenti;
+- rimozione `auto_border`, adatta anche a checkerboard chiari incorporati;
+- rimozione `auto_white`;
+- modalità `preserve_alpha`;
+- estrazione limitata alle aree collegate ai bordi;
+- feather configurabile;
+- decontaminazione dei bordi semi-trasparenti;
+- obbligo opzionale di alpha 0 reale;
+- preflight con stato, confidenza, colore stimato e warning;
+- anteprima sorgente/risultato su checkerboard;
+- output WebP 256×256 verificato;
+- rapporto con motore, percorso e versione GEGL;
+- supporto batch, collisioni, duplicati e scrittura atomica della R2;
+- suite automatica ampliata a **25 test**.
+
 ## 0.2.0 — R2 Conversion Engine
 
 - motore di conversione WebP reale;
 - backend Pillow integrato;
-- backend cwebp opzionale e modalità auto con fallback;
-- qualità 1–100, lossy/lossless, alpha 0–100 e metodo 0–6;
-- politiche metadati strip/preserve;
-- conversione parallela configurabile;
-- file temporanei univoci e pubblicazione atomica;
-- verifica SHA-256 dei sorgenti dopo il preflight;
-- protezione contro destinazioni comparse dopo il preflight;
-- verifica integrità WebP, dimensioni e trasparenza;
-- gestione duplicati `all`/`first`;
-- possibilità di scartare output più grandi del sorgente;
-- conservazione opzionale dei timestamp;
-- conferma esplicita prima della conversione;
-- progresso e annullamento controllato;
-- rapporto finale di compressione JSON/CSV;
-- nuova scheda UI per risultati di conversione;
-- correzione di sicurezza: `overwrite` non assegna mai due sorgenti della stessa collisione allo stesso output;
-- suite ampliata a 16 test automatici.
+- backend cwebp opzionale e modalità auto;
+- conversione parallela;
+- verifica SHA-256 e output;
+- scrittura temporanea e pubblicazione atomica;
+- rapporti JSON/CSV.
 
 ## 0.1.0 — R1 Preflight Foundation
 
-- nuova UI desktop Tkinter;
+- UI desktop Tkinter;
 - sorgenti multiple e scansione ricorsiva;
-- filtri estensione/testo/glob/regex;
-- ispezione immagini con Pillow;
-- hash SHA-256 e gruppi duplicati;
-- piano destinazioni WebP con struttura preservata;
-- rilevazione collisioni e versionamento deterministico;
-- report JSON/CSV;
-- blocco esplicito in presenza di file illeggibili;
-- test automatici per filtri, scanner e planner.
+- filtri;
+- ispezione immagini;
+- duplicati SHA-256;
+- collisioni e piano output;
+- rapporti JSON/CSV.

@@ -4,12 +4,14 @@ import os
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from .filters import FileFilter
 from .image_info import ImageReadError, inspect_image, sha256_file
 from .models import DuplicateGroup, FileRecord, ScanConfig, ScanReport
 from .planner import assign_planned_outputs
+from .gegl_backend import GeglBackendError, probe_gegl
+from .token_pipeline import TokenPipelineError, assess_token_candidate, validate_token_config
 
 ProgressCallback = Callable[[int, int, str], None]
 
@@ -25,16 +27,29 @@ def scan_images(config: ScanConfig, progress: ProgressCallback | None = None) ->
 
     report = ScanReport(config=cfg)
     candidates: list[tuple[Path, Path, Path]] = []
+    seen_paths: set[Path] = set()
 
-    for root in cfg.source_roots:
-        iterator = _iter_files(root, cfg.recursive, cfg.output_root)
-        for path in iterator:
-            relative = path.relative_to(root)
-            if file_filter.accepts(path, relative):
-                candidates.append((root, path, relative))
+    for source in cfg.source_roots:
+        if source.is_file():
+            root = source
+            relative = Path(source.name)
+            if file_filter.accepts(source, relative) and source not in seen_paths:
+                candidates.append((root, source, relative))
+                seen_paths.add(source)
             else:
                 report.excluded_count += 1
-        report.scanned_directory_count += _count_directories(root, cfg.recursive, cfg.output_root)
+            continue
+
+        iterator = _iter_files(source, cfg.recursive, cfg.output_root)
+        for path in iterator:
+            path = path.resolve()
+            relative = path.relative_to(source)
+            if file_filter.accepts(path, relative) and path not in seen_paths:
+                candidates.append((source, path, relative))
+                seen_paths.add(path)
+            else:
+                report.excluded_count += 1
+        report.scanned_directory_count += _count_directories(source, cfg.recursive, cfg.output_root)
 
     total = len(candidates)
     if progress:
@@ -44,7 +59,7 @@ def scan_images(config: ScanConfig, progress: ProgressCallback | None = None) ->
     max_workers = min(8, max(2, (os.cpu_count() or 2)))
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="rubra-scan") as executor:
         futures = {
-            executor.submit(_inspect_candidate, root, path, relative): path
+            executor.submit(_inspect_candidate, root, path, relative, cfg): path
             for root, path, relative in candidates
         }
         done = 0
@@ -54,7 +69,7 @@ def scan_images(config: ScanConfig, progress: ProgressCallback | None = None) ->
             if progress:
                 progress(done, total, str(futures[future]))
 
-    records.sort(key=lambda r: (str(r.source_root).lower(), r.relative_path.as_posix().lower()))
+    records.sort(key=lambda record: (str(record.source_root).lower(), record.relative_path.as_posix().lower()))
     report.records = records
     report.duplicate_groups = _assign_duplicate_groups(records)
     report.collision_groups = assign_planned_outputs(records, cfg)
@@ -65,11 +80,27 @@ def scan_images(config: ScanConfig, progress: ProgressCallback | None = None) ->
         )
     if report.collision_groups:
         report.warnings.append(
-            f"Rilevate {len(report.collision_groups)} collisioni di destinazione; il piano applica la politica '{cfg.collision_policy}'."
+            f"Rilevate {len(report.collision_groups)} collisioni di destinazione; "
+            f"il piano applica la politica '{cfg.collision_policy}'."
         )
     if report.duplicate_groups:
         report.warnings.append(
             f"Rilevati {len(report.duplicate_groups)} gruppi di duplicati identici tramite SHA-256."
+        )
+    if cfg.pipeline_mode == "token":
+        probe = probe_gegl(
+            cfg.token_config.gegl_path,
+            timeout_seconds=min(cfg.token_config.gegl_timeout_seconds, 30),
+        )
+        if report.token_ambiguous_count:
+            report.warnings.append(
+                f"Modalità Token: {report.token_ambiguous_count} file hanno uno sfondo ambiguo. "
+                "Controllare l'anteprima prima della conversione."
+            )
+        report.warnings.append(
+            f"Modalità Token BassAura: output previsto {cfg.token_config.output_size}×"
+            f"{cfg.token_config.output_size} WebP con alpha reale. "
+            f"Ridimensionamento: {probe.label} ({probe.executable})."
         )
 
     return report
@@ -77,36 +108,48 @@ def scan_images(config: ScanConfig, progress: ProgressCallback | None = None) ->
 
 def _validate_config(config: ScanConfig) -> None:
     if not config.source_roots:
-        raise ScanConfigurationError("Seleziona almeno una cartella sorgente.")
+        raise ScanConfigurationError("Seleziona almeno un file o una cartella sorgente.")
     if not config.extensions:
         raise ScanConfigurationError("Seleziona almeno un'estensione sorgente.")
     if config.collision_policy not in {"version", "skip", "overwrite"}:
         raise ScanConfigurationError("Politica collisioni non valida.")
+    if config.pipeline_mode not in {"standard", "token"}:
+        raise ScanConfigurationError("Modalità pipeline non valida.")
+    if config.pipeline_mode == "token":
+        try:
+            validate_token_config(config.token_config)
+            probe_gegl(
+                config.token_config.gegl_path,
+                timeout_seconds=min(config.token_config.gegl_timeout_seconds, 30),
+            )
+        except (TokenPipelineError, GeglBackendError) as exc:
+            raise ScanConfigurationError(str(exc)) from exc
 
     seen: set[Path] = set()
-    for root in config.source_roots:
-        if root in seen:
-            raise ScanConfigurationError(f"Cartella sorgente duplicata: {root}")
-        seen.add(root)
-        if not root.exists():
-            raise ScanConfigurationError(f"Cartella sorgente inesistente: {root}")
-        if not root.is_dir():
-            raise ScanConfigurationError(f"La sorgente non è una cartella: {root}")
+    for source in config.source_roots:
+        if source in seen:
+            raise ScanConfigurationError(f"Sorgente duplicata: {source}")
+        seen.add(source)
+        if not source.exists():
+            raise ScanConfigurationError(f"Sorgente inesistente: {source}")
+        if not source.is_dir() and not source.is_file():
+            raise ScanConfigurationError(f"La sorgente non è un file o una cartella: {source}")
 
     for left in config.source_roots:
         for right in config.source_roots:
             if left == right:
                 continue
-            try:
-                right.relative_to(left)
-            except ValueError:
-                continue
-            raise ScanConfigurationError(
-                f"Le cartelle sorgente si sovrappongono: '{left}' contiene '{right}'. Selezionane una sola."
-            )
+            if left.is_dir():
+                try:
+                    right.relative_to(left)
+                except ValueError:
+                    continue
+                raise ScanConfigurationError(
+                    f"Le sorgenti si sovrappongono: '{left}' contiene '{right}'. Selezionane una sola."
+                )
 
 
-def _iter_files(root: Path, recursive: bool, output_root: Path):
+def _iter_files(root: Path, recursive: bool, output_root: Path) -> Iterator[Path]:
     if not recursive:
         for path in root.iterdir():
             if path.is_file():
@@ -117,7 +160,11 @@ def _iter_files(root: Path, recursive: bool, output_root: Path):
     for current, dirs, files in os.walk(root):
         current_path = Path(current)
         if output_inside_root:
-            dirs[:] = [d for d in dirs if not _is_relative_to((current_path / d).resolve(), output_root)]
+            dirs[:] = [
+                directory
+                for directory in dirs
+                if not _is_relative_to((current_path / directory).resolve(), output_root)
+            ]
         for name in files:
             yield current_path / name
 
@@ -131,16 +178,20 @@ def _count_directories(root: Path, recursive: bool, output_root: Path) -> int:
         count += 1
         current_path = Path(current)
         if output_inside_root:
-            dirs[:] = [d for d in dirs if not _is_relative_to((current_path / d).resolve(), output_root)]
+            dirs[:] = [
+                directory
+                for directory in dirs
+                if not _is_relative_to((current_path / directory).resolve(), output_root)
+            ]
     return count
 
 
-def _inspect_candidate(root: Path, path: Path, relative: Path) -> FileRecord:
+def _inspect_candidate(root: Path, path: Path, relative: Path, config: ScanConfig) -> FileRecord:
     try:
         stat = path.stat()
         width, height, mode, has_transparency = inspect_image(path)
         digest = sha256_file(path)
-        return FileRecord(
+        record = FileRecord(
             source_root=root,
             source_path=path,
             relative_path=relative,
@@ -152,7 +203,14 @@ def _inspect_candidate(root: Path, path: Path, relative: Path) -> FileRecord:
             has_transparency=has_transparency,
             sha256=digest,
         )
-    except (OSError, ImageReadError) as exc:
+        if config.pipeline_mode == "token":
+            assessment = assess_token_candidate(path, config.token_config)
+            record.token_assessment = assessment.status
+            record.token_confidence = assessment.confidence
+            record.token_background_rgb = assessment.background_text()
+            record.token_warning = assessment.warning
+        return record
+    except (OSError, ImageReadError, TokenPipelineError) as exc:
         size = 0
         try:
             size = path.stat().st_size
@@ -183,12 +241,12 @@ def _assign_duplicate_groups(records: list[FileRecord]) -> list[DuplicateGroup]:
         group_id = f"DUP-{len(duplicate_groups) + 1:03d}"
         for member in members:
             member.duplicate_group = group_id
-        sizes = [m.size_bytes for m in members]
+        sizes = [member.size_bytes for member in members]
         duplicate_groups.append(
             DuplicateGroup(
                 group_id=group_id,
                 sha256=digest,
-                files=[m.source_path for m in members],
+                files=[member.source_path for member in members],
                 total_bytes=sum(sizes),
                 reclaimable_bytes=sum(sizes) - max(sizes),
             )

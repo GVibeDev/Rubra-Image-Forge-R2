@@ -32,6 +32,10 @@ def export_scan_csv(report: ScanReport, destination: Path) -> None:
         "destination_status",
         "duplicate_group",
         "collision_group",
+        "token_assessment",
+        "token_confidence",
+        "token_background_rgb",
+        "token_warning",
     ]
     with destination.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
@@ -61,6 +65,17 @@ def export_conversion_csv(report: ConversionReport, destination: Path) -> None:
         "error",
         "source_sha256",
         "output_sha256",
+        "input_dimensions",
+        "output_dimensions",
+        "token_preset",
+        "background_mode_used",
+        "transparent_pixel_count",
+        "transparent_percent",
+        "semi_transparent_pixel_count",
+        "token_warning",
+        "token_resize_engine",
+        "token_resize_engine_path",
+        "token_resize_engine_version",
     ]
     with destination.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")

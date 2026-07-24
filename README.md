@@ -1,118 +1,219 @@
 # Rubra Image Forge
 
-**R2 — Conversion Engine · versione 0.2.0**
+**R3 — Token Pipeline Foundation · versione 0.3.0**
 
-Utility desktop Python/Tkinter per analizzare e convertire in massa gli asset grafici in WebP senza modificare gli originali.
+Rubra Image Forge è un'app desktop locale per analizzare e convertire immagini senza modificare i file originali.
 
-R2 conserva il preflight introdotto in R1 e aggiunge il motore di conversione reale, la conferma esplicita del piano, il controllo di integrità e il rapporto effettivo di compressione.
+R3 mantiene integralmente il preflight e il motore WebP della baseline validata **R2 v0.2.0** e aggiunge una modalità specialistica per produrre token di gioco da immagini grandi con sfondo bianco, chiaro o a checkerboard incorporato.
 
-## Funzioni principali
+## Correzione terminologica fondamentale
 
-### Preflight prima della conversione
+In R3, **BassAura** non indica un filtro inventato dal progetto.
 
-- selezione di una o più cartelle sorgente;
-- scansione ricorsiva di cartelle e sottocartelle;
-- esclusione automatica della cartella output quando si trova dentro una sorgente;
-- estensioni configurabili e case-insensitive;
-- filtri per testo, glob ed espressione regolare;
-- lettura di dimensioni, modalità colore e trasparenza reale;
-- hash SHA-256 dei sorgenti;
-- rilevamento duplicati identici anche con nomi differenti;
-- conservazione opzionale della struttura delle sottocartelle;
-- collisioni gestite con `version`, `skip` oppure `overwrite`;
-- versionamento deterministico `nome__v2.webp`, `nome__v3.webp`;
-- blocco della conversione quando sono presenti immagini corrotte o illeggibili;
-- esportazione del preflight in JSON e CSV UTF-8.
+È l'interpolazione **LoHalo di GIMP/GEGL** selezionata esplicitamente con:
 
-### Conversione WebP
+```text
+sampler=lohalo
+```
 
-- backend integrato **Pillow**;
-- backend opzionale **cwebp**, selezionabile manualmente o tramite modalità `auto`;
-- qualità regolabile da 1 a 100;
-- modalità lossy o lossless;
-- qualità alpha regolabile da 0 a 100;
-- metodo di compressione da 0 a 6;
-- rimozione o conservazione di EXIF, ICC e XMP quando supportati;
-- conversione parallela da 1 a 16 worker;
-- conversione di tutti i duplicati oppure soltanto del primo file di ogni gruppo;
-- possibilità di scartare il WebP quando risulta più grande dell'originale;
-- conservazione opzionale della data e ora del sorgente;
-- verifica SHA-256 immediatamente prima della conversione;
-- verifica del file WebP prodotto, delle dimensioni e del canale alpha;
-- annullamento controllato;
-- rapporto finale con peso iniziale, peso finale, byte risparmiati e percentuale;
-- esportazione del rapporto di conversione in JSON e CSV UTF-8.
+Non è:
+
+- bicubica;
+- NoHalo / NoAura;
+- Lanczos;
+- nitidezza;
+- micro-contrasto.
+
+La modalità Token non simula BassAura con Pillow e non applica fallback silenziosi. Se GEGL non è disponibile o non supera il test LoHalo, il preflight Token viene bloccato con un messaggio esplicito.
+
+## Modalità disponibili
+
+- **Conversione standard** — conversione WebP sicura della baseline R2.
+- **Token BassAura 256×256** — ridimensionamento GEGL LoHalo, estrazione dello sfondo e scrittura WebP con alpha reale.
+
+## Pipeline Token
+
+Per ogni file la modalità Token esegue esattamente:
+
+1. ridimensionamento con **GEGL LoHalo / BassAura**;
+2. centratura su canvas trasparente **256×256**, senza un secondo ridimensionamento;
+3. rimozione dello sfondo collegato ai bordi oppure conservazione dell'alpha esistente;
+4. feather controllato e decontaminazione dell'alone del fondo;
+5. scrittura WebP;
+6. riapertura e verifica di formato, dimensioni e alpha;
+7. pubblicazione atomica nella destinazione pianificata.
+
+Non vengono applicati automaticamente contrasto, sharpen o filtri artistici.
+
+## Requisito BassAura
+
+La modalità Token richiede l'eseguibile GEGL distribuito normalmente con GIMP:
+
+```text
+gegl.exe
+```
+
+oppure:
+
+```text
+gegl-0.4.exe
+```
+
+L'app cerca automaticamente:
+
+- il `PATH` di sistema;
+- la variabile `RUBRA_GEGL_PATH`;
+- le cartelle comuni di GIMP su Windows;
+- il percorso selezionato manualmente nella scheda **Token R3**.
+
+Il pulsante **Rileva e testa** non controlla soltanto l'esistenza del file: genera una piccola immagine temporanea ed esegue davvero un ridimensionamento con `sampler=lohalo`.
+
+GIMP e GEGL non sono inclusi nello ZIP.
+
+## Formati
+
+Input predefiniti:
+
+- PNG;
+- JPG/JPEG;
+- WebP;
+- BMP;
+- TIFF.
+
+Output Token:
+
+- WebP;
+- canvas fisso 256×256;
+- alpha reale;
+- nome base del sorgente mantenuto.
+
+Le immagini non quadrate vengono ridimensionate mantenendo il rapporto e centrate sul canvas trasparente.
+
+## Rimozione dello sfondo
+
+### `auto_border`
+
+Campiona i colori dominanti dei bordi e rimuove soltanto le aree compatibili collegate al bordo. È adatto anche a checkerboard chiari incorporati nei pixel.
+
+Un dettaglio bianco racchiuso nel soggetto non viene eliminato come accadrebbe con una chiave colore globale.
+
+### `auto_white`
+
+Rimuove bianchi e quasi-bianchi collegati al bordo usando soglia di luminosità e tolleranza cromatica.
+
+### `preserve_alpha`
+
+Non estrae lo sfondo. È utile quando il sorgente possiede già un alpha corretto.
+
+Quando **Preserva alpha già presente** è attivo, i file già trasparenti conservano il proprio alpha dopo il ridimensionamento BassAura.
+
+## Parametri Token
+
+- interpolazione fissa: BassAura / GEGL LoHalo;
+- dimensione output: 256×256;
+- percorso del motore GEGL;
+- timeout GEGL;
+- modalità sfondo;
+- soglia bianco;
+- tolleranza neutra;
+- distanza colore dal bordo;
+- feather;
+- decontaminazione;
+- preservazione alpha esistente;
+- obbligo di produrre almeno un pixel con alpha 0.
+
+## Preflight Token
+
+Prima della conversione vengono verificati:
+
+- disponibilità reale del sampler LoHalo;
+- leggibilità di ogni file;
+- dimensioni e formato;
+- trasparenza esistente;
+- colore di fondo stimato;
+- confidenza della stima;
+- sfondi ambigui;
+- duplicati SHA-256;
+- collisioni;
+- percorso output.
+
+Le classificazioni possibili sono:
+
+- `already_transparent`;
+- `bright_neutral`;
+- `uniform_border`;
+- `ambiguous`.
+
+Un caso ambiguo viene segnalato e resta verificabile nell'anteprima.
+
+## Anteprima
+
+La scheda **Anteprima Token** usa la stessa pipeline della conversione finale e mostra:
+
+- sorgente;
+- risultato su checkerboard;
+- dimensioni;
+- percentuale alpha 0;
+- motore `GEGL LoHalo` e versione rilevata;
+- modalità sfondo;
+- warning.
+
+Il ridimensionamento delle sole miniature dell'interfaccia può usare Pillow; i pixel del token finale e della sua anteprima Token provengono invece dalla pipeline GEGL LoHalo.
+
+## Rapporti
+
+Preflight e conversione sono esportabili in JSON e CSV UTF-8.
+
+Il rapporto di conversione registra anche:
+
+- `token_preset = BassAura`;
+- `token_resize_engine = GEGL LoHalo`;
+- percorso del binario GEGL;
+- versione GEGL;
+- modalità sfondo effettiva;
+- dimensioni input/output;
+- pixel alpha 0;
+- percentuale trasparente;
+- pixel semi-trasparenti;
+- warning.
+
+Questo permette di distinguere un output BassAura reale da qualsiasi conversione effettuata con un altro motore.
 
 ## Sicurezza dei file
 
-Rubra Image Forge non modifica mai i sorgenti.
-
-Ogni output viene prima prodotto con un nome temporaneo univoco **nella stessa cartella di destinazione**. Solo dopo la verifica viene pubblicato con `os.replace`, così la sostituzione è atomica quando il filesystem lo consente.
-
-R2 protegge inoltre da un preflight diventato obsoleto:
-
-- se il sorgente cambia dopo l'analisi, la conversione viene rifiutata;
-- se una destinazione prevista come libera compare dopo l'analisi, non viene sovrascritta;
-- due sorgenti differenti non vengono mai indirizzate allo stesso file, neppure con politica `overwrite`.
+- nessun sorgente viene modificato;
+- SHA-256 e dimensione vengono ricontrollati dopo il preflight;
+- una destinazione comparsa dopo il preflight blocca la conversione;
+- due sorgenti non condividono lo stesso output;
+- gli output sono prodotti in file temporanei univoci;
+- il file viene pubblicato con `os.replace` soltanto dopo la verifica;
+- collisioni: `version`, `skip`, `overwrite`.
 
 ## Avvio su Windows 11
 
 Richiede Python 3.11 o superiore.
 
-Fare doppio clic su:
+1. Installare GIMP, oppure rendere disponibile un eseguibile GEGL compatibile.
+2. Estrarre lo ZIP.
+3. Avviare:
 
 ```text
 run_windows.bat
 ```
 
-Al primo avvio lo script crea `.venv`, installa Pillow e apre l'interfaccia.
-
-Avvio manuale:
-
-```bat
-py -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe app.py
-```
-
-## Avvio su Linux
-
-```bash
-chmod +x run_linux.sh
-./run_linux.sh
-```
+Al primo avvio viene creata la `.venv` e installato Pillow.
 
 ## Flusso consigliato
 
-1. Aggiungere una o più cartelle sorgente.
-2. Scegliere la cartella output.
-3. Configurare filtri e gestione collisioni.
-4. Premere **Analizza**.
-5. Controllare file, duplicati, collisioni e avvisi.
-6. Configurare qualità e backend nella scheda **WebP**.
-7. Premere **Conferma e converti**.
-8. Leggere o esportare il rapporto finale.
-
-## Backend cwebp
-
-Il binario `cwebp` non è incluso nel pacchetto. Può essere installato separatamente e poi:
-
-- lasciato nel `PATH` di sistema;
-- oppure indicato nel campo **Percorso cwebp**.
-
-Modalità backend:
-
-- `pillow`: usa sempre il backend integrato;
-- `cwebp`: richiede obbligatoriamente un eseguibile valido;
-- `auto`: preferisce cwebp quando disponibile e ripiega su Pillow per il singolo file in caso di errore del backend.
-
-## Significato di alcune opzioni
-
-- **Mantieni WebP anche se più grande**: utile quando il gioco richiede uniformità di formato. Se disattivata, il file temporaneo viene eliminato e la destinazione non viene creata.
-- **Duplicati: all**: conserva tutti i percorsi e converte ogni file, scelta più sicura per manifest e asset di gioco.
-- **Duplicati: first**: converte soltanto il primo file di ciascun gruppo SHA-256.
-- **Metadati: strip**: riduce informazioni non necessarie e tutela meglio la privacy.
-- **Metadati: preserve**: tenta di conservare EXIF, ICC e XMP supportati dal formato e dal backend.
+1. Selezionare **Token BassAura 256×256**.
+2. Aprire **Token R3**.
+3. Premere **Rileva e testa**.
+4. Aggiungere file o cartelle.
+5. Selezionare la destinazione.
+6. Premere **1. Analizza**.
+7. Controllare classificazione e anteprima.
+8. Premere **2. Conferma e converti**.
+9. Esportare il rapporto CSV o JSON.
 
 ## Test
 
@@ -121,14 +222,30 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-## Limiti R2
+I test automatici usano un eseguibile GEGL simulato che rifiuta qualunque comando privo di `sampler=lohalo`. La validazione definitiva della resa deve essere eseguita dall'utente con GEGL reale incluso in GIMP.
 
-- non converte animazioni GIF o WebP animate;
-- non ridimensiona né ritaglia le immagini;
-- non sostituisce gli originali;
-- non include ancora preset Arena Rubra o packaging EXE autonomo;
-- la verifica visiva finale degli asset resta necessaria, soprattutto con compressione lossy.
+## Motore BassAura / GEGL
+
+La modalità Token è deliberatamente **strict**:
+
+- se GEGL non è disponibile, il preflight Token viene bloccato;
+- non esiste un fallback silenzioso a bicubica, Lanczos o NoHalo;
+- il pulsante **Rileva e testa** esegue una vera mini-conversione LoHalo prima del batch;
+- percorso, versione e motore usato vengono registrati nei rapporti.
+
+La conversione standard R2 continua a funzionare anche senza GEGL.
+
+## Limiti R3
+
+- GIMP/GEGL è richiesto per BassAura;
+- nessuna segmentazione AI;
+- nessun pennello di correzione matte;
+- nessun riconoscimento semantico del soggetto;
+- nessun ritaglio automatico della figura;
+- nessuno spritesheet;
+- sfondi complessi o simili al soggetto possono richiedere un sorgente già scontornato;
+- la verifica visiva resta obbligatoria.
 
 ## Origine e licenza
 
-Il progetto nasce a partire dall'analisi di `webp-converter 4.1.0` di JacksGong, distribuito con licenza Apache 2.0. Rubra Image Forge è una riscrittura modulare. Le attribuzioni sono conservate in `THIRD_PARTY_NOTICES.md` e `licenses/Apache-2.0-upstream.txt`.
+Il progetto nasce dall'analisi di `webp-converter 4.1.0` di JacksGong, distribuito con licenza Apache 2.0. Rubra Image Forge è una riscrittura modulare. Le attribuzioni sono conservate in `THIRD_PARTY_NOTICES.md`.

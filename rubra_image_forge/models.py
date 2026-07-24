@@ -7,6 +7,62 @@ from typing import Iterable
 
 
 @dataclass(frozen=True, slots=True)
+class TokenConfig:
+    """Deterministic settings shared by token preflight, preview and conversion."""
+
+    preset: str = "bassaura"
+    output_size: int = 256
+    background_mode: str = "auto_border"
+    white_threshold: int = 240
+    neutral_tolerance: int = 14
+    background_distance: int = 28
+    feather_radius: float = 0.65
+    defringe_strength: int = 80
+    preserve_existing_alpha: bool = True
+    require_transparency: bool = True
+    gegl_path: Path | None = None
+    gegl_timeout_seconds: int = 120
+
+    def normalized(self) -> "TokenConfig":
+        return TokenConfig(
+            preset=self.preset.strip().lower(),
+            output_size=int(self.output_size),
+            background_mode=self.background_mode.strip().lower(),
+            white_threshold=int(self.white_threshold),
+            neutral_tolerance=int(self.neutral_tolerance),
+            background_distance=int(self.background_distance),
+            feather_radius=float(self.feather_radius),
+            defringe_strength=int(self.defringe_strength),
+            preserve_existing_alpha=bool(self.preserve_existing_alpha),
+            require_transparency=bool(self.require_transparency),
+            gegl_path=(
+                Path(self.gegl_path).expanduser().resolve()
+                if self.gegl_path is not None and str(self.gegl_path).strip()
+                else None
+            ),
+            gegl_timeout_seconds=int(self.gegl_timeout_seconds),
+        )
+
+    def as_serializable_dict(self) -> dict[str, object]:
+        cfg = self.normalized()
+        return {
+            "preset": cfg.preset,
+            "output_size": cfg.output_size,
+            "background_mode": cfg.background_mode,
+            "white_threshold": cfg.white_threshold,
+            "neutral_tolerance": cfg.neutral_tolerance,
+            "background_distance": cfg.background_distance,
+            "feather_radius": cfg.feather_radius,
+            "defringe_strength": cfg.defringe_strength,
+            "preserve_existing_alpha": cfg.preserve_existing_alpha,
+            "require_transparency": cfg.require_transparency,
+            "resize_engine": "GEGL LoHalo",
+            "gegl_path": str(cfg.gegl_path) if cfg.gegl_path else None,
+            "gegl_timeout_seconds": cfg.gegl_timeout_seconds,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class ScanConfig:
     source_roots: tuple[Path, ...]
     output_root: Path
@@ -20,6 +76,8 @@ class ScanConfig:
     exclude_globs: tuple[str, ...] = ()
     regex_pattern: str = ""
     collision_policy: str = "version"
+    pipeline_mode: str = "standard"
+    token_config: TokenConfig = field(default_factory=TokenConfig)
 
     def normalized(self) -> "ScanConfig":
         roots = tuple(Path(p).expanduser().resolve() for p in self.source_roots)
@@ -41,6 +99,8 @@ class ScanConfig:
             exclude_globs=tuple(v.strip().lower() for v in self.exclude_globs if v.strip()),
             regex_pattern=self.regex_pattern.strip(),
             collision_policy=self.collision_policy.strip().lower(),
+            pipeline_mode=self.pipeline_mode.strip().lower(),
+            token_config=self.token_config.normalized(),
         )
 
 
@@ -59,6 +119,8 @@ class ConversionConfig:
     verify_output: bool = True
     workers: int = 4
     cwebp_path: Path | None = None
+    pipeline_mode: str = "standard"
+    token_config: TokenConfig = field(default_factory=TokenConfig)
 
     def normalized(self) -> "ConversionConfig":
         path = None
@@ -78,6 +140,8 @@ class ConversionConfig:
             verify_output=bool(self.verify_output),
             workers=int(self.workers),
             cwebp_path=path,
+            pipeline_mode=self.pipeline_mode.strip().lower(),
+            token_config=self.token_config.normalized(),
         )
 
     def as_serializable_dict(self) -> dict[str, object]:
@@ -96,6 +160,8 @@ class ConversionConfig:
             "verify_output": cfg.verify_output,
             "workers": cfg.workers,
             "cwebp_path": str(cfg.cwebp_path) if cfg.cwebp_path else None,
+            "pipeline_mode": cfg.pipeline_mode,
+            "token_config": cfg.token_config.as_serializable_dict(),
         }
 
 
@@ -117,6 +183,10 @@ class FileRecord:
     destination_status: str = "new"
     duplicate_group: str = ""
     collision_group: str = ""
+    token_assessment: str = ""
+    token_confidence: float | None = None
+    token_background_rgb: str = ""
+    token_warning: str = ""
 
     @property
     def dimensions(self) -> str:
@@ -214,13 +284,25 @@ class ScanReport:
         return sum(1 for r in self.records if r.has_transparency is True)
 
     @property
+    def token_ready_count(self) -> int:
+        return sum(
+            1
+            for r in self.records
+            if r.token_assessment in {"already_transparent", "bright_neutral", "uniform_border"}
+        )
+
+    @property
+    def token_ambiguous_count(self) -> int:
+        return sum(1 for r in self.records if r.token_assessment == "ambiguous")
+
+    @property
     def blocked(self) -> bool:
         return self.error_count > 0
 
     def as_serializable_dict(self) -> dict[str, object]:
         cfg = self.config.normalized()
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "summary": {
                 "compatible_count": self.compatible_count,
                 "readable_count": self.readable_count,
@@ -234,6 +316,8 @@ class ScanReport:
                 "transparent_count": self.transparent_count,
                 "duplicate_group_count": len(self.duplicate_groups),
                 "collision_group_count": len(self.collision_groups),
+                "token_ready_count": self.token_ready_count,
+                "token_ambiguous_count": self.token_ambiguous_count,
                 "blocked": self.blocked,
             },
             "config": {
@@ -249,6 +333,8 @@ class ScanReport:
                 "exclude_globs": list(cfg.exclude_globs),
                 "regex_pattern": cfg.regex_pattern,
                 "collision_policy": cfg.collision_policy,
+                "pipeline_mode": cfg.pipeline_mode,
+                "token_config": cfg.token_config.as_serializable_dict(),
             },
             "warnings": list(self.warnings),
             "duplicates": [g.as_serializable_dict() for g in self.duplicate_groups],
@@ -269,6 +355,17 @@ class ConversionResult:
     error: str = ""
     source_sha256: str | None = None
     output_sha256: str | None = None
+    input_dimensions: str = ""
+    output_dimensions: str = ""
+    token_preset: str = ""
+    background_mode_used: str = ""
+    transparent_pixel_count: int | None = None
+    transparent_percent: float | None = None
+    semi_transparent_pixel_count: int | None = None
+    token_warning: str = ""
+    token_resize_engine: str = ""
+    token_resize_engine_path: str = ""
+    token_resize_engine_version: str = ""
 
     @property
     def saved_bytes(self) -> int | None:
@@ -296,6 +393,17 @@ class ConversionResult:
             "error": self.error,
             "source_sha256": self.source_sha256,
             "output_sha256": self.output_sha256,
+            "input_dimensions": self.input_dimensions,
+            "output_dimensions": self.output_dimensions,
+            "token_preset": self.token_preset,
+            "background_mode_used": self.background_mode_used,
+            "transparent_pixel_count": self.transparent_pixel_count,
+            "transparent_percent": self.transparent_percent,
+            "semi_transparent_pixel_count": self.semi_transparent_pixel_count,
+            "token_warning": self.token_warning,
+            "token_resize_engine": self.token_resize_engine,
+            "token_resize_engine_path": self.token_resize_engine_path,
+            "token_resize_engine_version": self.token_resize_engine_version,
         }
 
 
@@ -349,7 +457,7 @@ class ConversionReport:
 
     def as_serializable_dict(self) -> dict[str, object]:
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "cancelled": self.cancelled,

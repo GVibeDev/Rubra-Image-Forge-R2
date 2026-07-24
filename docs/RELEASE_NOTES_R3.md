@@ -1,9 +1,20 @@
 # Release Notes — R3 Token Pipeline Foundation
 
-R3 aggiunge a Rubra Image Forge un flusso operativo dedicato ai token di Arena Rubra.
+Questa nota descrive la candidata R3 v0.3.0, ora sostituita da **R3a v0.3.1**.
 
-La funzione parte da immagini grandi, compresi asset con checkerboard chiaro incorporato, produce un canvas 256×256, ricostruisce un canale alpha reale e salva il risultato in WebP.
+R3 introdusse:
 
-La release non usa strumenti AI e non inventa parti mancanti dell'immagine. L'estrazione è prudenziale, ispezionabile e regolabile. I casi ambigui vengono dichiarati nel preflight invece di essere corretti in modo invisibile.
+- pipeline Token 256×256;
+- GEGL LoHalo come motore BassAura;
+- rimozione dello sfondo;
+- alpha reale;
+- WebP;
+- preview e report.
 
-R2 resta disponibile nella stessa applicazione come modalità Conversione standard.
+Limite emerso nel test:
+
+- il preflight richiedeva obbligatoriamente un eseguibile GEGL;
+- l'archivio GEGL disponibile era codice sorgente e non un runtime Windows;
+- la funzione non poteva essere provata senza compilazione o installazione esterna.
+
+R3a conserva R3 e aggiunge runtime portatile opzionale e fallback Lanczos dichiarato.

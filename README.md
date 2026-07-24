@@ -1,251 +1,137 @@
 # Rubra Image Forge
 
-**R3 — Token Pipeline Foundation · versione 0.3.0**
+**R3a — Portable GEGL & Lanczos Fallback · versione 0.3.1**
 
-Rubra Image Forge è un'app desktop locale per analizzare e convertire immagini senza modificare i file originali.
+Rubra Image Forge è un'app desktop locale per conversione WebP e preparazione di token di gioco.
 
-R3 mantiene integralmente il preflight e il motore WebP della baseline validata **R2 v0.2.0** e aggiunge una modalità specialistica per produrre token di gioco da immagini grandi con sfondo bianco, chiaro o a checkerboard incorporato.
-
-## Correzione terminologica fondamentale
-
-In R3, **BassAura** non indica un filtro inventato dal progetto.
-
-È l'interpolazione **LoHalo di GIMP/GEGL** selezionata esplicitamente con:
-
-```text
-sampler=lohalo
-```
-
-Non è:
-
-- bicubica;
-- NoHalo / NoAura;
-- Lanczos;
-- nitidezza;
-- micro-contrasto.
-
-La modalità Token non simula BassAura con Pillow e non applica fallback silenziosi. Se GEGL non è disponibile o non supera il test LoHalo, il preflight Token viene bloccato con un messaggio esplicito.
-
-## Modalità disponibili
-
-- **Conversione standard** — conversione WebP sicura della baseline R2.
-- **Token BassAura 256×256** — ridimensionamento GEGL LoHalo, estrazione dello sfondo e scrittura WebP con alpha reale.
+R3a mantiene integralmente la conversione standard R2 e la pipeline Token R3, ma rimuove il blocco operativo che impediva di provarla senza un'installazione GEGL funzionante.
 
 ## Pipeline Token
 
-Per ogni file la modalità Token esegue esattamente:
+Per ogni immagine:
 
-1. ridimensionamento con **GEGL LoHalo / BassAura**;
-2. centratura su canvas trasparente **256×256**, senza un secondo ridimensionamento;
-3. rimozione dello sfondo collegato ai bordi oppure conservazione dell'alpha esistente;
-4. feather controllato e decontaminazione dell'alone del fondo;
-5. scrittura WebP;
-6. riapertura e verifica di formato, dimensioni e alpha;
-7. pubblicazione atomica nella destinazione pianificata.
+1. ridimensionamento proporzionale su canvas `256×256`;
+2. rimozione dello sfondo collegato ai bordi oppure del bianco;
+3. feather e decontaminazione dei pixel di bordo;
+4. scrittura WebP con alpha reale;
+5. verifica di formato, dimensioni e trasparenza.
 
-Non vengono applicati automaticamente contrasto, sharpen o filtri artistici.
+I file sorgenti non vengono modificati.
 
-## Requisito BassAura
+## Motori di ridimensionamento
 
-La modalità Token richiede l'eseguibile GEGL distribuito normalmente con GIMP:
+Nella scheda **Token R3a** sono disponibili tre modalità.
+
+### `auto` — consigliata
+
+1. cerca un runtime GEGL compilato:
+   - nel percorso scelto dall'utente;
+   - nella variabile `RUBRA_GEGL_PATH`;
+   - dentro `runtime/gegl/` accanto all'app;
+   - nel `PATH`;
+   - nelle installazioni GIMP comuni;
+2. esegue un vero probe con `sampler=lohalo`;
+3. usa GEGL LoHalo quando il probe riesce;
+4. usa Pillow Lanczos quando GEGL manca o non è avviabile.
+
+Il fallback non è silenzioso: anteprima, report CSV/JSON e risultati indicano sempre il motore realmente usato.
+
+### `gegl` — rigorosa
+
+Richiede un runtime GEGL completo e funzionante. Il preflight viene bloccato se il probe LoHalo non riesce.
+
+### `lanczos` — immediata
+
+Usa direttamente Pillow Lanczos senza cercare GEGL. Questa modalità permette di testare subito resize, alpha, pulizia sfondo, WebP, batch e report.
+
+Lanczos non viene chiamato BassAura: i report lo registrano come `Pillow Lanczos` e il preset come `Lanczos fallback`.
+
+## Il file GEGL allegato
+
+`gegl-0.4.70.tar.xz` è una distribuzione di **codice sorgente**. Non contiene un `gegl.exe` Windows pronto all'uso.
+
+Il sorgente dichiara una build tramite Meson e Ninja e, su Windows, richiede un ambiente MSYS2/MINGW con dipendenze come babl, GLib, json-glib, libjpeg e libpng. Non è ragionevole compilare tutto automaticamente al primo avvio dell'app.
+
+Per questo R3a segue due percorsi distinti:
+
+- test immediato con Lanczos;
+- integrazione futura di un runtime GEGL Windows già compilato e completo.
+
+## Runtime GEGL portatile
+
+Per distribuirlo insieme all'app, copiare l'intero runtime compilato in:
 
 ```text
-gegl.exe
+runtime/
+└── gegl/
+    ├── bin/
+    │   ├── gegl.exe
+    │   ├── DLL richieste
+    │   └── ...
+    ├── lib/
+    │   ├── gegl-0.4/
+    │   │   └── moduli operations
+    │   ├── babl-0.1/
+    │   └── ...
+    └── share/
+        └── ...
 ```
 
-oppure:
+Copiare soltanto `gegl.exe` non basta. GEGL usa DLL, babl e moduli operations caricati a runtime.
+
+L'app rileva automaticamente:
 
 ```text
-gegl-0.4.exe
+runtime/gegl/bin/gegl.exe
+runtime/gegl/bin/gegl-0.4.exe
+vendor/gegl/bin/gegl.exe
+tools/gegl/bin/gegl.exe
 ```
 
-L'app cerca automaticamente:
+Il percorso manuale può indicare sia l'eseguibile sia la cartella principale del runtime.
 
-- il `PATH` di sistema;
-- la variabile `RUBRA_GEGL_PATH`;
-- le cartelle comuni di GIMP su Windows;
-- il percorso selezionato manualmente nella scheda **Token R3**.
+## Modalità sfondo
 
-Il pulsante **Rileva e testa** non controlla soltanto l'esistenza del file: genera una piccola immagine temporanea ed esegue davvero un ridimensionamento con `sampler=lohalo`.
+- `auto_border`: stima lo sfondo dai bordi e rimuove soltanto le aree collegate all'esterno;
+- `auto_white`: rimuove bianco e quasi-bianco collegati al bordo;
+- `preserve_alpha`: conserva il canale alpha già presente senza scontornare un'immagine opaca.
 
-GIMP e GEGL non sono inclusi nello ZIP.
+## Report
 
-## Formati
+Il preflight e la conversione registrano:
 
-Input predefiniti:
-
-- PNG;
-- JPG/JPEG;
-- WebP;
-- BMP;
-- TIFF.
-
-Output Token:
-
-- WebP;
-- canvas fisso 256×256;
-- alpha reale;
-- nome base del sorgente mantenuto.
-
-Le immagini non quadrate vengono ridimensionate mantenendo il rapporto e centrate sul canvas trasparente.
-
-## Rimozione dello sfondo
-
-### `auto_border`
-
-Campiona i colori dominanti dei bordi e rimuove soltanto le aree compatibili collegate al bordo. È adatto anche a checkerboard chiari incorporati nei pixel.
-
-Un dettaglio bianco racchiuso nel soggetto non viene eliminato come accadrebbe con una chiave colore globale.
-
-### `auto_white`
-
-Rimuove bianchi e quasi-bianchi collegati al bordo usando soglia di luminosità e tolleranza cromatica.
-
-### `preserve_alpha`
-
-Non estrae lo sfondo. È utile quando il sorgente possiede già un alpha corretto.
-
-Quando **Preserva alpha già presente** è attivo, i file già trasparenti conservano il proprio alpha dopo il ridimensionamento BassAura.
-
-## Parametri Token
-
-- interpolazione fissa: BassAura / GEGL LoHalo;
-- dimensione output: 256×256;
-- percorso del motore GEGL;
-- timeout GEGL;
+- motore richiesto;
+- motore effettivamente usato;
+- percorso e versione GEGL, quando presenti;
+- dimensioni input e output;
+- preset effettivo;
 - modalità sfondo;
-- soglia bianco;
-- tolleranza neutra;
-- distanza colore dal bordo;
-- feather;
-- decontaminazione;
-- preservazione alpha esistente;
-- obbligo di produrre almeno un pixel con alpha 0.
-
-## Preflight Token
-
-Prima della conversione vengono verificati:
-
-- disponibilità reale del sampler LoHalo;
-- leggibilità di ogni file;
-- dimensioni e formato;
-- trasparenza esistente;
-- colore di fondo stimato;
-- confidenza della stima;
-- sfondi ambigui;
-- duplicati SHA-256;
-- collisioni;
-- percorso output.
-
-Le classificazioni possibili sono:
-
-- `already_transparent`;
-- `bright_neutral`;
-- `uniform_border`;
-- `ambiguous`.
-
-Un caso ambiguo viene segnalato e resta verificabile nell'anteprima.
-
-## Anteprima
-
-La scheda **Anteprima Token** usa la stessa pipeline della conversione finale e mostra:
-
-- sorgente;
-- risultato su checkerboard;
-- dimensioni;
+- pixel trasparenti e semitrasparenti;
 - percentuale alpha 0;
-- motore `GEGL LoHalo` e versione rilevata;
-- modalità sfondo;
-- warning.
+- warning del fallback;
+- hash dei file;
+- percorso di output.
 
-Il ridimensionamento delle sole miniature dell'interfaccia può usare Pillow; i pixel del token finale e della sua anteprima Token provengono invece dalla pipeline GEGL LoHalo.
+## Avvio su Windows
 
-## Rapporti
-
-Preflight e conversione sono esportabili in JSON e CSV UTF-8.
-
-Il rapporto di conversione registra anche:
-
-- `token_preset = BassAura`;
-- `token_resize_engine = GEGL LoHalo`;
-- percorso del binario GEGL;
-- versione GEGL;
-- modalità sfondo effettiva;
-- dimensioni input/output;
-- pixel alpha 0;
-- percentuale trasparente;
-- pixel semi-trasparenti;
-- warning.
-
-Questo permette di distinguere un output BassAura reale da qualsiasi conversione effettuata con un altro motore.
-
-## Sicurezza dei file
-
-- nessun sorgente viene modificato;
-- SHA-256 e dimensione vengono ricontrollati dopo il preflight;
-- una destinazione comparsa dopo il preflight blocca la conversione;
-- due sorgenti non condividono lo stesso output;
-- gli output sono prodotti in file temporanei univoci;
-- il file viene pubblicato con `os.replace` soltanto dopo la verifica;
-- collisioni: `version`, `skip`, `overwrite`.
-
-## Avvio su Windows 11
-
-Richiede Python 3.11 o superiore.
-
-1. Installare GIMP, oppure rendere disponibile un eseguibile GEGL compatibile.
-2. Estrarre lo ZIP.
-3. Avviare:
+Estrarre lo ZIP e avviare:
 
 ```text
 run_windows.bat
 ```
 
-Al primo avvio viene creata la `.venv` e installato Pillow.
+Per provare subito la funzione:
 
-## Flusso consigliato
+1. selezionare **Token 256×256**;
+2. aprire la scheda **Token R3a**;
+3. lasciare `Motore resize = auto` oppure scegliere `lanczos`;
+4. aggiungere file o cartelle;
+5. eseguire **Analizza**;
+6. controllare l'anteprima;
+7. confermare la conversione.
 
-1. Selezionare **Token BassAura 256×256**.
-2. Aprire **Token R3**.
-3. Premere **Rileva e testa**.
-4. Aggiungere file o cartelle.
-5. Selezionare la destinazione.
-6. Premere **1. Analizza**.
-7. Controllare classificazione e anteprima.
-8. Premere **2. Conferma e converti**.
-9. Esportare il rapporto CSV o JSON.
+## Stato
 
-## Test
+R2 v0.2.0 resta la baseline validata.
 
-```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-```
-
-I test automatici usano un eseguibile GEGL simulato che rifiuta qualunque comando privo di `sampler=lohalo`. La validazione definitiva della resa deve essere eseguita dall'utente con GEGL reale incluso in GIMP.
-
-## Motore BassAura / GEGL
-
-La modalità Token è deliberatamente **strict**:
-
-- se GEGL non è disponibile, il preflight Token viene bloccato;
-- non esiste un fallback silenzioso a bicubica, Lanczos o NoHalo;
-- il pulsante **Rileva e testa** esegue una vera mini-conversione LoHalo prima del batch;
-- percorso, versione e motore usato vengono registrati nei rapporti.
-
-La conversione standard R2 continua a funzionare anche senza GEGL.
-
-## Limiti R3
-
-- GIMP/GEGL è richiesto per BassAura;
-- nessuna segmentazione AI;
-- nessun pennello di correzione matte;
-- nessun riconoscimento semantico del soggetto;
-- nessun ritaglio automatico della figura;
-- nessuno spritesheet;
-- sfondi complessi o simili al soggetto possono richiedere un sorgente già scontornato;
-- la verifica visiva resta obbligatoria.
-
-## Origine e licenza
-
-Il progetto nasce dall'analisi di `webp-converter 4.1.0` di JacksGong, distribuito con licenza Apache 2.0. Rubra Image Forge è una riscrittura modulare. Le attribuzioni sono conservate in `THIRD_PARTY_NOTICES.md`.
+R3a v0.3.1 è pronta per il test utente e sostituisce la precedente candidata R3 v0.3.0.

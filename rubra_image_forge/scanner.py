@@ -88,19 +88,30 @@ def scan_images(config: ScanConfig, progress: ProgressCallback | None = None) ->
             f"Rilevati {len(report.duplicate_groups)} gruppi di duplicati identici tramite SHA-256."
         )
     if cfg.pipeline_mode == "token":
-        probe = probe_gegl(
-            cfg.token_config.gegl_path,
-            timeout_seconds=min(cfg.token_config.gegl_timeout_seconds, 30),
-        )
         if report.token_ambiguous_count:
             report.warnings.append(
                 f"Modalità Token: {report.token_ambiguous_count} file hanno uno sfondo ambiguo. "
                 "Controllare l'anteprima prima della conversione."
             )
+        if cfg.token_config.resize_backend == "lanczos":
+            engine_text = "Pillow Lanczos selezionato manualmente."
+        else:
+            try:
+                probe = probe_gegl(
+                    cfg.token_config.gegl_path,
+                    timeout_seconds=min(cfg.token_config.gegl_timeout_seconds, 30),
+                )
+                engine_text = f"{probe.label} ({probe.executable})."
+            except GeglBackendError as exc:
+                if cfg.token_config.resize_backend == "gegl":
+                    raise
+                engine_text = (
+                    "GEGL non disponibile: la conversione userà Pillow Lanczos come fallback "
+                    f"esplicito. Diagnostica: {exc}"
+                )
         report.warnings.append(
-            f"Modalità Token BassAura: output previsto {cfg.token_config.output_size}×"
-            f"{cfg.token_config.output_size} WebP con alpha reale. "
-            f"Ridimensionamento: {probe.label} ({probe.executable})."
+            f"Modalità Token: output previsto {cfg.token_config.output_size}×"
+            f"{cfg.token_config.output_size} WebP con alpha reale. Ridimensionamento: {engine_text}"
         )
 
     return report
@@ -117,11 +128,12 @@ def _validate_config(config: ScanConfig) -> None:
         raise ScanConfigurationError("Modalità pipeline non valida.")
     if config.pipeline_mode == "token":
         try:
-            validate_token_config(config.token_config)
-            probe_gegl(
-                config.token_config.gegl_path,
-                timeout_seconds=min(config.token_config.gegl_timeout_seconds, 30),
-            )
+            token_cfg = validate_token_config(config.token_config)
+            if token_cfg.resize_backend == "gegl":
+                probe_gegl(
+                    token_cfg.gegl_path,
+                    timeout_seconds=min(token_cfg.gegl_timeout_seconds, 30),
+                )
         except (TokenPipelineError, GeglBackendError) as exc:
             raise ScanConfigurationError(str(exc)) from exc
 

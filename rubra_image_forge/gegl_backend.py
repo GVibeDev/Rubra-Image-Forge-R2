@@ -4,17 +4,17 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
 
 class GeglBackendError(RuntimeError):
-    """Raised when the external GEGL BassAura/LoHalo engine is unavailable or fails."""
+    """Raised when the external GEGL LoHalo engine is unavailable or fails."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +23,7 @@ class GeglProbe:
     version: str
     supports_lohalo: bool
     diagnostic: str = ""
+    runtime_root: Path | None = None
 
     @property
     def label(self) -> str:
@@ -38,20 +39,66 @@ _EXECUTABLE_NAMES = (
 )
 
 
-def _unique_existing(paths: list[Path]) -> list[Path]:
+def _application_roots() -> list[Path]:
+    roots: list[Path] = []
+
+    # Source checkout / extracted ZIP.
+    package_root = Path(__file__).resolve().parent.parent
+    roots.append(package_root)
+
+    # PyInstaller-compatible locations.
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+
+    executable = Path(sys.executable).resolve()
+    roots.append(executable.parent)
+
     result: list[Path] = []
     seen: set[str] = set()
-    for path in paths:
-        try:
-            resolved = path.expanduser().resolve()
-        except OSError:
-            continue
-        key = os.path.normcase(str(resolved))
-        if key in seen or not resolved.is_file():
-            continue
-        seen.add(key)
-        result.append(resolved)
+    for root in roots:
+        key = os.path.normcase(str(root))
+        if key not in seen:
+            seen.add(key)
+            result.append(root)
     return result
+
+
+def _expand_candidate(value: Path) -> list[Path]:
+    candidate = Path(value).expanduser()
+    if candidate.is_file():
+        return [candidate]
+    if not candidate.is_dir():
+        return []
+
+    paths: list[Path] = []
+    for directory in (
+        candidate,
+        candidate / "bin",
+        candidate / "runtime" / "gegl" / "bin",
+        candidate / "vendor" / "gegl" / "bin",
+    ):
+        for name in _EXECUTABLE_NAMES:
+            paths.append(directory / name)
+    return paths
+
+
+def _bundled_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    relative_directories = (
+        Path("runtime") / "gegl" / "bin",
+        Path("vendor") / "gegl" / "bin",
+        Path("tools") / "gegl" / "bin",
+        Path("gegl") / "bin",
+        Path("runtime") / "gegl",
+        Path("vendor") / "gegl",
+    )
+    for root in _application_roots():
+        for relative in relative_directories:
+            directory = root / relative
+            for name in _EXECUTABLE_NAMES:
+                candidates.append(directory / name)
+    return candidates
 
 
 def _windows_candidates() -> list[Path]:
@@ -76,7 +123,6 @@ def _windows_candidates() -> list[Path]:
             directory = root / relative
             for name in _EXECUTABLE_NAMES:
                 candidates.append(directory / name)
-        # Covers minor-versioned GIMP folders without recursively scanning Program Files.
         for gimp_dir in root.glob("GIMP*"):
             if not gimp_dir.is_dir():
                 continue
@@ -85,15 +131,35 @@ def _windows_candidates() -> list[Path]:
     return candidates
 
 
+def _unique_existing(paths: list[Path]) -> list[Path]:
+    result: list[Path] = []
+    seen: set[str] = set()
+    for path in paths:
+        try:
+            resolved = path.expanduser().resolve()
+        except OSError:
+            continue
+        key = os.path.normcase(str(resolved))
+        if key in seen or not resolved.is_file():
+            continue
+        seen.add(key)
+        result.append(resolved)
+    return result
+
+
 def find_gegl(configured_path: Path | None = None) -> Path | None:
-    """Find the GEGL command line program distributed with GEGL/GIMP."""
+    """Find configured, bundled, installed or PATH-based GEGL."""
     candidates: list[Path] = []
+
     if configured_path is not None and str(configured_path).strip():
-        candidates.append(Path(configured_path))
+        candidates.extend(_expand_candidate(Path(configured_path)))
 
     env_path = os.environ.get("RUBRA_GEGL_PATH")
     if env_path:
-        candidates.append(Path(env_path))
+        candidates.extend(_expand_candidate(Path(env_path)))
+
+    # Prefer a runtime distributed beside the application.
+    candidates.extend(_bundled_candidates())
 
     for name in _EXECUTABLE_NAMES:
         found = shutil.which(name)
@@ -107,12 +173,50 @@ def find_gegl(configured_path: Path | None = None) -> Path | None:
     return existing[0] if existing else None
 
 
+def _runtime_root(executable: Path) -> Path:
+    # Typical portable layout: <root>/bin/gegl.exe
+    if executable.parent.name.casefold() == "bin":
+        return executable.parent.parent
+    return executable.parent
+
+
+def _operation_directories(root: Path) -> list[Path]:
+    candidates = [
+        root / "lib" / "gegl-0.4",
+        root / "lib64" / "gegl-0.4",
+        root / "lib" / "x86_64-w64-mingw32" / "gegl-0.4",
+        root / "lib" / "aarch64-w64-mingw32" / "gegl-0.4",
+        root / "gegl-0.4",
+    ]
+    return [path for path in candidates if path.is_dir()]
+
+
 def _subprocess_environment(executable: Path) -> dict[str, str]:
     env = dict(os.environ)
-    binary_dir = str(executable.parent)
-    env["PATH"] = binary_dir + os.pathsep + env.get("PATH", "")
-    # Reference-quality, deterministic CPU processing. GEGL's LoHalo sampler is
-    # the actual interpolation used by GIMP; Pillow is not used for token resizing.
+    root = _runtime_root(executable)
+
+    path_entries = [
+        executable.parent,
+        root / "bin",
+        root / "lib",
+        root / "lib64",
+    ]
+    existing_entries = [str(path) for path in path_entries if path.is_dir()]
+    if existing_entries:
+        env["PATH"] = os.pathsep.join(existing_entries + [env.get("PATH", "")])
+
+    operation_dirs = _operation_directories(root)
+    if operation_dirs:
+        env["GEGL_PATH"] = os.pathsep.join(str(path) for path in operation_dirs)
+
+    typelib_candidates = [
+        root / "lib" / "girepository-1.0",
+        root / "lib64" / "girepository-1.0",
+    ]
+    typelibs = [str(path) for path in typelib_candidates if path.is_dir()]
+    if typelibs:
+        env["GI_TYPELIB_PATH"] = os.pathsep.join(typelibs)
+
     env["GEGL_QUALITY"] = "best"
     env["GEGL_THREADS"] = "1"
     env["GEGL_USE_OPENCL"] = "no"
@@ -145,7 +249,10 @@ def _run(
             f"GEGL non ha completato l'operazione entro {timeout_seconds} secondi."
         ) from exc
     except OSError as exc:
-        raise GeglBackendError(f"Impossibile avviare GEGL: {exc}") from exc
+        raise GeglBackendError(
+            "Impossibile avviare GEGL. Un runtime portatile deve includere anche DLL, "
+            f"babl e moduli operations, non soltanto gegl.exe. Dettagli: {exc}"
+        ) from exc
 
 
 def _parse_version(output: str) -> str:
@@ -163,12 +270,12 @@ def probe_gegl(
     timeout_seconds: int = 30,
     use_cache: bool = True,
 ) -> GeglProbe:
-    """Run an actual LoHalo resize probe, not merely a path existence check."""
+    """Run a real LoHalo resize probe, not only a path check."""
     executable = find_gegl(configured_path)
     if executable is None:
         raise GeglBackendError(
-            "Motore BassAura non trovato. Installa GIMP/GEGL oppure seleziona "
-            "gegl.exe (o gegl-0.4.exe) nella cartella bin di GIMP."
+            "GEGL eseguibile non trovato. Il file .tar.xz ufficiale contiene il codice sorgente, "
+            "non un runtime Windows avviabile. Usa un runtime GEGL/GIMP compilato oppure il fallback Lanczos."
         )
 
     try:
@@ -209,9 +316,10 @@ def probe_gegl(
         result = _run(command, executable=executable, timeout_seconds=timeout_seconds)
         diagnostic = (result.stdout or "").strip()
         if result.returncode != 0 or not output.exists():
-            detail = diagnostic[-1200:] if diagnostic else f"codice uscita {result.returncode}"
+            detail = diagnostic[-1600:] if diagnostic else f"codice uscita {result.returncode}"
             raise GeglBackendError(
                 "L'eseguibile trovato non ha completato il test BassAura/LoHalo. "
+                "Controlla che il runtime includa DLL e moduli GEGL. "
                 f"Dettagli: {detail}"
             )
         try:
@@ -229,6 +337,7 @@ def probe_gegl(
         version=version,
         supports_lohalo=True,
         diagnostic=diagnostic,
+        runtime_root=_runtime_root(executable),
     )
     if use_cache:
         with _probe_lock:
@@ -245,11 +354,11 @@ def bassaura_resize(
     configured_path: Path | None,
     timeout_seconds: int = 120,
 ) -> tuple[Image.Image, GeglProbe]:
-    """Resize through GEGL's exact LoHalo sampler, then center without resampling."""
+    """Resize through GEGL LoHalo, then center without a second resampling."""
     probe = probe_gegl(configured_path, timeout_seconds=min(timeout_seconds, 30))
     width, height = source_size
     if width <= 0 or height <= 0:
-        raise GeglBackendError("Dimensioni sorgente non valide per il ridimensionamento BassAura.")
+        raise GeglBackendError("Dimensioni sorgente non valide per il ridimensionamento LoHalo.")
 
     scale = min(output_size / width, output_size / height)
     target_width = max(1, min(output_size, round(width * scale)))
@@ -273,13 +382,13 @@ def bassaura_resize(
         if result.returncode != 0 or not rendered_path.exists():
             diagnostic = (result.stdout or "").strip()
             detail = diagnostic[-1600:] if diagnostic else f"codice uscita {result.returncode}"
-            raise GeglBackendError(f"Ridimensionamento BassAura/LoHalo fallito: {detail}")
+            raise GeglBackendError(f"Ridimensionamento GEGL LoHalo fallito: {detail}")
         try:
             with Image.open(rendered_path) as rendered:
                 rendered.load()
                 resized = rendered.convert("RGBA")
         except (OSError, UnidentifiedImageError) as exc:
-            raise GeglBackendError(f"Output BassAura non leggibile: {exc}") from exc
+            raise GeglBackendError(f"Output GEGL LoHalo non leggibile: {exc}") from exc
 
     if resized.size != (target_width, target_height):
         raise GeglBackendError(

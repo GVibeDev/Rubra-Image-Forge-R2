@@ -1,97 +1,58 @@
-# Validazione R3
+# Validazione R3a
 
 Stato: **PRONTA PER TEST UTENTE — NON ANCORA VALIDATA**
 
-Baseline precedente: **Rubra Image Forge R2 v0.2.0 VALIDATA**.
-
-## Definizione di BassAura usata dalla build
-
-BassAura è l'interpolazione **GIMP/GEGL LoHalo**.
-
-La build deve invocare esplicitamente:
-
-```text
-scale-size ... sampler=lohalo
-```
-
-Sono condizioni bloccanti:
-
-- uso di Lanczos, bicubica o NoHalo al posto di LoHalo;
-- fallback automatico a Pillow;
-- etichetta BassAura senza tracciamento del backend;
-- applicazione automatica di sharpen o micro-contrasto presentata come parte di BassAura.
+Baseline validata corrente: **R2 v0.2.0**.
 
 ## Controlli automatici
 
-Comando:
-
-```bash
-python -m pytest -q
-```
-
-Esito della build: **25 test superati**.
+**30 test superati**.
 
 Copertura:
 
-- regressione completa R1/R2;
-- individuazione e probe operativo dell'eseguibile GEGL;
-- contratto CLI obbligatorio con `sampler=lohalo`;
-- rifiuto di un motore che non supporta LoHalo;
-- mantenimento del rapporto d'aspetto;
-- centratura senza secondo ridimensionamento;
-- input file singolo e cartelle;
-- rifiuto di sorgenti sovrapposte;
-- checkerboard chiaro trasformato in alpha reale;
-- conservazione di dettagli bianchi racchiusi nel soggetto;
-- classificazione preflight;
-- rimozione di un bordo uniforme colorato;
-- preservazione alpha esistente;
-- conversione WebP 256×256;
-- verifica alpha minimo 0;
-- tracciamento motore/versione/percorso;
-- duplicati e collisioni;
-- verifica SHA-256;
-- blocco di sorgenti modificate;
-- pubblicazione atomica;
-- conversione standard R2 senza regressioni.
+- regressione R1/R2/R3;
+- probe GEGL LoHalo;
+- resize GEGL con aspect-fit;
+- rilevamento di un eseguibile dentro una cartella runtime;
+- Lanczos selezionato manualmente;
+- fallback automatico quando GEGL manca;
+- blocco corretto in modalità GEGL rigorosa;
+- preflight Token senza GEGL;
+- conversione WebP 256×256 tramite Lanczos;
+- conservazione e creazione di alpha reale;
+- background bianco, checkerboard chiaro e bordo colorato;
+- preservazione dei dettagli bianchi interni al soggetto;
+- output verificato;
+- hash e sorgenti invariati;
+- gestione collisioni e duplicati.
 
-## Limite del test automatico
+## Test sugli allegati reali
 
-L'ambiente di build non contiene GIMP/GEGL. I test usano un eseguibile controllato che verifica la sintassi e rifiuta ogni sampler diverso da `lohalo`; non possono certificare l'identità pixel-per-pixel con una specifica installazione GIMP.
+Sono stati elaborati:
 
-La resa BassAura reale deve quindi essere validata su Windows con GEGL incluso in GIMP.
+- PNG sorgente `1254×1254`;
+- WebP token già trasparente.
 
-## Test utente richiesti
+Con `resize_backend=lanczos`:
 
-Prima della conversione, premere **Rileva e testa** nella scheda Token e verificare che il rapporto indichi `GEGL LoHalo`.
+- 2 file pianificati;
+- 2 file convertiti;
+- 0 errori;
+- output WebP `256×256`;
+- canale alpha con estremi `0–255`;
+- motore registrato come `Pillow Lanczos`;
+- backend registrato come `pillow-lanczos + pillow-webp`.
 
-1. installare o individuare GIMP/GEGL;
-2. premere **Rileva e testa** e verificare “BassAura verificata”;
-3. elaborare la PNG Arena Rubra 1254×1254 allegata;
-4. verificare output WebP 256×256;
-5. verificare alpha 0 reale;
-6. confrontare il ridimensionamento con GIMP impostato manualmente su BassAura/LoHalo;
-7. controllare bordi su fondi chiaro e scuro;
-8. provare una cartella batch;
-9. provare un sorgente già trasparente;
-10. esportare il CSV di conversione e verificare:
+## Smoke test UI
 
-```text
-token_preset = BassAura
-token_resize_engine = GEGL LoHalo
-backend_used = gegl-lohalo + pillow-webp
-```
+L'interfaccia si avvia correttamente sotto display virtuale.
 
-## Condizioni bloccanti
+## Test utente richiesto
 
-R3 non deve essere validata quando:
-
-- GEGL non supera il probe LoHalo;
-- il rapporto non indica il motore reale;
-- lo sfondo resta opaco senza warning;
-- parti significative del soggetto vengono cancellate;
-- l'output non è 256×256 WebP;
-- non esistono pixel alpha 0 quando richiesti;
-- un sorgente viene modificato;
-- due sorgenti condividono lo stesso output;
-- anteprima e conversione finale differiscono con gli stessi parametri.
+1. avvio con `Motore resize = auto` senza GEGL;
+2. preflight e preview della PNG allegata;
+3. conversione WebP 256×256;
+4. controllo visivo su sfondo scuro e chiaro;
+5. verifica del report CSV;
+6. prova `preserve_alpha` sul WebP allegato;
+7. eventuale prova GEGL rigorosa quando sarà disponibile un runtime Windows completo.

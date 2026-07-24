@@ -76,11 +76,12 @@ def validate_conversion(scan_report: ScanReport, config: ConversionConfig) -> Co
         raise ConversionConfigurationError(f"Backend sconosciuto: {cfg.backend}")
     if cfg.pipeline_mode == "token":
         try:
-            validate_token_config(cfg.token_config)
-            probe_gegl(
-                cfg.token_config.gegl_path,
-                timeout_seconds=min(cfg.token_config.gegl_timeout_seconds, 30),
-            )
+            token_cfg = validate_token_config(cfg.token_config)
+            if token_cfg.resize_backend == "gegl":
+                probe_gegl(
+                    token_cfg.gegl_path,
+                    timeout_seconds=min(token_cfg.gegl_timeout_seconds, 30),
+                )
         except (TokenPipelineError, GeglBackendError) as exc:
             raise ConversionConfigurationError(str(exc)) from exc
     if not 1 <= cfg.quality <= 100:
@@ -278,7 +279,11 @@ def _convert_record(
                 method=config.method,
                 metadata_policy=config.metadata_policy,
             )
-            backend_used = "gegl-lohalo + pillow-webp"
+            backend_used = (
+                "gegl-lohalo + pillow-webp"
+                if token_result.resize_engine == "GEGL LoHalo"
+                else "pillow-lanczos + pillow-webp"
+            )
         else:
             backend_used = _encode_with_selected_backend(
                 record.source_path,

@@ -5,6 +5,7 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import Path
 
+import PIL
 from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
 
 from .gegl_backend import GeglBackendError, bassaura_resize
@@ -51,6 +52,11 @@ def validate_token_config(config: TokenConfig) -> TokenConfig:
     cfg = config.normalized()
     if cfg.preset != "bassaura":
         raise TokenPipelineError(f"Preset token non supportato: {cfg.preset}")
+    if cfg.resize_backend not in {"auto", "gegl", "lanczos"}:
+        raise TokenPipelineError(
+            f"Motore resize non supportato: {cfg.resize_backend}. "
+            "Usa auto, gegl o lanczos."
+        )
     if not 32 <= cfg.output_size <= 2048:
         raise TokenPipelineError("La dimensione token deve essere compresa tra 32 e 2048 pixel.")
     if cfg.background_mode not in {"auto_border", "auto_white", "preserve_alpha"}:
@@ -153,6 +159,75 @@ def assess_token_candidate(path: Path, config: TokenConfig) -> TokenAssessment:
     )
 
 
+def _lanczos_resize(source: Image.Image, output_size: int) -> Image.Image:
+    """Aspect-fit resize with Pillow Lanczos and transparent centering."""
+    width, height = source.size
+    if width <= 0 or height <= 0:
+        raise TokenPipelineError("Dimensioni sorgente non valide per il fallback Lanczos.")
+    scale = min(output_size / width, output_size / height)
+    target_width = max(1, min(output_size, round(width * scale)))
+    target_height = max(1, min(output_size, round(height * scale)))
+    resized = source.resize(
+        (target_width, target_height),
+        resample=Image.Resampling.LANCZOS,
+        reducing_gap=3.0,
+    )
+    canvas = Image.new("RGBA", (output_size, output_size), (0, 0, 0, 0))
+    offset = ((output_size - target_width) // 2, (output_size - target_height) // 2)
+    canvas.alpha_composite(resized, offset)
+    return canvas
+
+
+def _resize_token(
+    path: Path,
+    source_rgba: Image.Image,
+    input_dimensions: tuple[int, int],
+    cfg: TokenConfig,
+) -> tuple[Image.Image, str, str, str, str]:
+    """
+    Return image, engine label, engine path, engine version and warning.
+
+    auto: prefer GEGL LoHalo, but fall back explicitly to Pillow Lanczos.
+    gegl: strict; failure blocks the conversion.
+    lanczos: never probes GEGL.
+    """
+    if cfg.resize_backend == "lanczos":
+        return (
+            _lanczos_resize(source_rgba, cfg.output_size),
+            "Pillow Lanczos",
+            "",
+            getattr(PIL, "__version__", ""),
+            "Fallback Lanczos selezionato manualmente: il resize non usa GEGL LoHalo.",
+        )
+
+    try:
+        token, probe = bassaura_resize(
+            path,
+            source_size=input_dimensions,
+            output_size=cfg.output_size,
+            configured_path=cfg.gegl_path,
+            timeout_seconds=cfg.gegl_timeout_seconds,
+        )
+        return (
+            token,
+            "GEGL LoHalo",
+            str(probe.executable),
+            probe.version,
+            "",
+        )
+    except GeglBackendError as exc:
+        if cfg.resize_backend == "gegl":
+            raise TokenPipelineError(str(exc)) from exc
+        return (
+            _lanczos_resize(source_rgba, cfg.output_size),
+            "Pillow Lanczos",
+            "",
+            getattr(PIL, "__version__", ""),
+            "GEGL LoHalo non disponibile; usato fallback Pillow Lanczos. "
+            f"Diagnostica GEGL: {exc}",
+        )
+
+
 def process_token_image(path: Path, config: TokenConfig) -> TokenProcessResult:
     cfg = validate_token_config(config)
     try:
@@ -164,18 +239,17 @@ def process_token_image(path: Path, config: TokenConfig) -> TokenProcessResult:
     except (OSError, ValueError, UnidentifiedImageError) as exc:
         raise TokenPipelineError(f"Impossibile aprire il sorgente: {exc}") from exc
 
-    try:
-        token, probe = bassaura_resize(
-            path,
-            source_size=input_dimensions,
-            output_size=cfg.output_size,
-            configured_path=cfg.gegl_path,
-            timeout_seconds=cfg.gegl_timeout_seconds,
-        )
-    except GeglBackendError as exc:
-        raise TokenPipelineError(str(exc)) from exc
+    token, engine, engine_path, engine_version, resize_warning = _resize_token(
+        path,
+        source_rgba,
+        input_dimensions,
+        cfg,
+    )
 
-    warning = ""
+    warnings: list[str] = []
+    if resize_warning:
+        warnings.append(resize_warning)
+
     if source_had_alpha and cfg.preserve_existing_alpha:
         processed = token
         mode_used = "preserve_existing_alpha"
@@ -183,10 +257,13 @@ def process_token_image(path: Path, config: TokenConfig) -> TokenProcessResult:
         processed = token
         mode_used = "preserve_alpha"
         if not source_had_alpha:
-            warning = "Il sorgente è opaco e la modalità preserve_alpha non rimuove lo sfondo."
+            warnings.append(
+                "Il sorgente è opaco e la modalità preserve_alpha non rimuove lo sfondo."
+            )
     else:
         processed, mode_used, removal_warning = _remove_background(token, cfg)
-        warning = removal_warning
+        if removal_warning:
+            warnings.append(removal_warning)
 
     alpha = processed.getchannel("A")
     histogram = alpha.histogram()
@@ -198,24 +275,24 @@ def process_token_image(path: Path, config: TokenConfig) -> TokenProcessResult:
 
     if cfg.require_transparency and transparent == 0:
         raise TokenPipelineError(
-            "La pipeline Token non ha prodotto pixel con alpha 0. Regolare la modalità o le soglie dello sfondo."
+            "La pipeline Token non ha prodotto pixel con alpha 0. "
+            "Regolare la modalità o le soglie dello sfondo."
         )
 
     return TokenProcessResult(
         image=processed,
         input_dimensions=input_dimensions,
         output_dimensions=processed.size,
-        preset="BassAura",
+        preset="BassAura" if engine == "GEGL LoHalo" else "Lanczos fallback",
         background_mode_used=mode_used,
         transparent_pixel_count=transparent,
         transparent_percent=transparent_percent,
         semi_transparent_pixel_count=semi,
-        resize_engine="GEGL LoHalo",
-        resize_engine_path=str(probe.executable),
-        resize_engine_version=probe.version,
-        warning=warning,
+        resize_engine=engine,
+        resize_engine_path=engine_path,
+        resize_engine_version=engine_version,
+        warning=" ".join(warnings),
     )
-
 
 def save_token_webp(
     result: TokenProcessResult,

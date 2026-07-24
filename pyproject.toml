@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rubra-image-forge"
-version = "0.3.0"
-description = "Conversione WebP sicura e pipeline Token con GIMP/GEGL LoHalo BassAura reale"
+version = "0.3.1"
+description = "Pipeline Token con GEGL LoHalo opzionale, runtime portatile e fallback Pillow Lanczos"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["Pillow>=10.0,<13"]

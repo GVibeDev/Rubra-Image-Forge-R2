@@ -31,7 +31,7 @@ from .utils import human_bytes
 class RubraImageForgeApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Rubra Image Forge — R3 Token Pipeline Foundation")
+        self.title("Rubra Image Forge — R3a Portable GEGL & Lanczos Fallback")
         self.geometry("1540x900")
         self.minsize(1180, 740)
 
@@ -73,7 +73,8 @@ class RubraImageForgeApp(tk.Tk):
 
         # R3 Token pipeline settings.
         self.pipeline_var = tk.StringVar(value="standard")
-        self.token_preset_var = tk.StringVar(value="BassAura (GIMP/GEGL LoHalo)")
+        self.token_preset_var = tk.StringVar(value="BassAura / Lanczos")
+        self.token_resize_backend_var = tk.StringVar(value="auto")
         self.token_size_var = tk.IntVar(value=256)
         self.token_background_mode_var = tk.StringVar(value="auto_border")
         self.token_white_threshold_var = tk.IntVar(value=240)
@@ -82,7 +83,9 @@ class RubraImageForgeApp(tk.Tk):
         self.token_feather_var = tk.DoubleVar(value=0.65)
         self.token_defringe_var = tk.IntVar(value=80)
         self.token_gegl_path_var = tk.StringVar()
-        self.token_gegl_status_var = tk.StringVar(value="GEGL BassAura non verificato")
+        self.token_gegl_status_var = tk.StringVar(
+            value="Auto: cerca GEGL compilato; se manca usa Pillow Lanczos."
+        )
         self.token_gegl_timeout_var = tk.IntVar(value=120)
         self.token_preserve_alpha_var = tk.BooleanVar(value=True)
         self.token_require_alpha_var = tk.BooleanVar(value=True)
@@ -90,7 +93,7 @@ class RubraImageForgeApp(tk.Tk):
         self._preview_source_photo: ImageTk.PhotoImage | None = None
         self._preview_token_photo: ImageTk.PhotoImage | None = None
 
-        self.status_var = tk.StringVar(value="Seleziona una o più cartelle sorgente e avvia il preflight.")
+        self.status_var = tk.StringVar(value="Seleziona uno o più file o cartelle sorgente e avvia il preflight.")
         self._build_ui()
         self.after(100, self._poll_messages)
 
@@ -106,7 +109,7 @@ class RubraImageForgeApp(tk.Tk):
         )
         ttk.Label(
             header,
-            text="R3 · Conversione standard e pipeline Token BassAura 256×256 con alpha reale",
+            text="R3a · Token 256×256: GEGL LoHalo opzionale, runtime portatile e fallback Lanczos",
         ).grid(row=0, column=1, sticky="w", padx=(14, 0))
 
         main = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
@@ -139,7 +142,7 @@ class RubraImageForgeApp(tk.Tk):
             value="standard", command=self._on_pipeline_change,
         ).grid(row=0, column=0, sticky="w")
         ttk.Radiobutton(
-            mode_box, text="Token BassAura 256×256", variable=self.pipeline_var,
+            mode_box, text="Token 256×256", variable=self.pipeline_var,
             value="token", command=self._on_pipeline_change,
         ).grid(row=0, column=1, sticky="w")
 
@@ -152,7 +155,7 @@ class RubraImageForgeApp(tk.Tk):
         notebook.add(source_tab, text="Sorgenti")
         notebook.add(filter_tab, text="Filtri")
         notebook.add(webp_tab, text="WebP")
-        notebook.add(token_tab, text="Token R3")
+        notebook.add(token_tab, text="Token R3a")
         self.controls_notebook = notebook
         self.token_tab = token_tab
 
@@ -323,14 +326,23 @@ class RubraImageForgeApp(tk.Tk):
         self._labeled_combo(
             parent,
             0,
-            "Interpolazione",
-            self.token_preset_var,
-            ("BassAura (GIMP/GEGL LoHalo)",),
+            "Motore resize",
+            self.token_resize_backend_var,
+            ("auto", "gegl", "lanczos"),
         )
+        ttk.Label(
+            parent,
+            text=(
+                "auto = GEGL LoHalo quando disponibile, altrimenti Pillow Lanczos; "
+                "gegl = modalità rigorosa; lanczos = nessun tentativo GEGL."
+            ),
+            wraplength=390,
+            foreground="#2F5D50",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 7))
 
-        ttk.Label(parent, text="Motore GEGL:").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Label(parent, text="Runtime GEGL opzionale:").grid(row=2, column=0, sticky="w", pady=3)
         path_frame = ttk.Frame(parent)
-        path_frame.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=3)
+        path_frame.grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=3)
         path_frame.columnconfigure(0, weight=1)
         ttk.Entry(path_frame, textvariable=self.token_gegl_path_var).grid(row=0, column=0, sticky="ew")
         ttk.Button(path_frame, text="…", width=3, command=self._choose_gegl).grid(
@@ -344,41 +356,41 @@ class RubraImageForgeApp(tk.Tk):
             textvariable=self.token_gegl_status_var,
             wraplength=390,
             foreground="#666666",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 5))
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 5))
 
-        ttk.Label(parent, text="Output:").grid(row=3, column=0, sticky="w", pady=3)
+        ttk.Label(parent, text="Output:").grid(row=4, column=0, sticky="w", pady=3)
         ttk.Label(parent, text="256×256 WebP", font=("Segoe UI", 10, "bold")).grid(
-            row=3, column=1, sticky="w", padx=(8, 0), pady=3
+            row=4, column=1, sticky="w", padx=(8, 0), pady=3
         )
         self._labeled_combo(
-            parent, 4, "Rimozione sfondo", self.token_background_mode_var,
+            parent, 5, "Rimozione sfondo", self.token_background_mode_var,
             ("auto_border", "auto_white", "preserve_alpha"),
         )
-        self._labeled_spin(parent, 5, "Soglia bianco", self.token_white_threshold_var, 180, 255)
-        self._labeled_spin(parent, 6, "Tolleranza neutra", self.token_neutral_tolerance_var, 0, 80)
-        self._labeled_spin(parent, 7, "Distanza colore bordo", self.token_background_distance_var, 1, 100)
-        ttk.Label(parent, text="Feather bordo:").grid(row=8, column=0, sticky="w", pady=3)
+        self._labeled_spin(parent, 6, "Soglia bianco", self.token_white_threshold_var, 180, 255)
+        self._labeled_spin(parent, 7, "Tolleranza neutra", self.token_neutral_tolerance_var, 0, 80)
+        self._labeled_spin(parent, 8, "Distanza colore bordo", self.token_background_distance_var, 1, 100)
+        ttk.Label(parent, text="Feather bordo:").grid(row=9, column=0, sticky="w", pady=3)
         ttk.Spinbox(
             parent, textvariable=self.token_feather_var, from_=0.0, to=4.0, increment=0.05
-        ).grid(row=8, column=1, sticky="ew", padx=(8, 0), pady=3)
-        self._labeled_spin(parent, 9, "Decontaminazione %", self.token_defringe_var, 0, 100)
-        self._labeled_spin(parent, 10, "Timeout GEGL (s)", self.token_gegl_timeout_var, 5, 600)
+        ).grid(row=9, column=1, sticky="ew", padx=(8, 0), pady=3)
+        self._labeled_spin(parent, 10, "Decontaminazione %", self.token_defringe_var, 0, 100)
+        self._labeled_spin(parent, 11, "Timeout GEGL (s)", self.token_gegl_timeout_var, 5, 600)
         ttk.Checkbutton(
             parent, text="Preserva alpha già presente", variable=self.token_preserve_alpha_var
-        ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(7, 0))
+        ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(7, 0))
         ttk.Checkbutton(
             parent, text="Richiedi almeno un pixel alpha 0", variable=self.token_require_alpha_var
-        ).grid(row=12, column=0, columnspan=2, sticky="w")
+        ).grid(row=13, column=0, columnspan=2, sticky="w")
         ttk.Label(
             parent,
             text=(
-                "BassAura è il sampler LoHalo reale di GIMP/GEGL: non è bicubica, NoHalo o Lanczos. "
-                "R3 non applica contrasto o nitidezza aggiuntiva e non usa fallback silenziosi. "
-                "auto_border campiona i bordi; auto_white rimuove bianchi collegati al bordo."
+                "Il file GEGL .tar.xz è codice sorgente e non può essere eseguito direttamente su Windows. "
+                "Per un runtime portatile va copiata l'intera build compilata dentro runtime/gegl, "
+                "incluse DLL, babl e operations. Il fallback Lanczos permette di testare subito la pipeline."
             ),
             wraplength=390,
-            foreground="#2F5D50",
-        ).grid(row=13, column=0, columnspan=2, sticky="w", pady=(10, 0))
+            foreground="#7A4E00",
+        ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
     def _build_results(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
@@ -441,7 +453,7 @@ class RubraImageForgeApp(tk.Tk):
         preview_tab.columnconfigure((0, 1), weight=1)
         preview_tab.rowconfigure(1, weight=1)
         ttk.Label(preview_tab, text="Sorgente", font=("Segoe UI", 11, "bold")).grid(row=0, column=0)
-        ttk.Label(preview_tab, text="Token BassAura", font=("Segoe UI", 11, "bold")).grid(row=0, column=1)
+        ttk.Label(preview_tab, text="Token risultante", font=("Segoe UI", 11, "bold")).grid(row=0, column=1)
         self.preview_source_label = ttk.Label(preview_tab, anchor="center", relief="groove")
         self.preview_source_label.grid(row=1, column=0, sticky="nsew", padx=(0, 4), pady=(6, 0))
         self.preview_token_label = ttk.Label(preview_tab, anchor="center", relief="groove")
@@ -590,12 +602,15 @@ class RubraImageForgeApp(tk.Tk):
             found = find_gegl(configured)
             if found:
                 self.token_gegl_path_var.set(str(found))
-                self.token_gegl_status_var.set(f"GEGL rilevato: {found}. Usa ‘Rileva e testa’ per verificare LoHalo.")
+                self.token_gegl_status_var.set(
+                    f"GEGL rilevato: {found}. Usa ‘Rileva e testa’ per verificare LoHalo."
+                )
             else:
                 self.token_gegl_status_var.set(
-                    "GEGL non trovato. Seleziona gegl.exe/gegl-0.4.exe dalla cartella bin di GIMP."
+                    "GEGL non trovato: in modalità auto verrà usato Pillow Lanczos. "
+                    "Puoi già eseguire preflight, preview e conversione."
                 )
-            self.status_var.set("Modalità Token BassAura/LoHalo: esegui un nuovo preflight.")
+            self.status_var.set("Modalità Token R3a: esegui un nuovo preflight.")
         else:
             self.status_var.set("Conversione standard: esegui un nuovo preflight.")
         self._invalidate_preflight("La modalità pipeline è cambiata.")
@@ -657,14 +672,19 @@ class RubraImageForgeApp(tk.Tk):
         try:
             probe = probe_gegl(configured, timeout_seconds=30, use_cache=False)
         except GeglBackendError as exc:
-            self.token_gegl_status_var.set(f"BassAura non disponibile: {exc}")
-            messagebox.showerror("Motore BassAura non disponibile", str(exc))
+            self.token_gegl_status_var.set(
+                f"GEGL non disponibile: {exc} · fallback Lanczos disponibile."
+            )
+            messagebox.showwarning(
+                "GEGL non disponibile",
+                f"{exc}\n\nLa modalità auto continuerà con Pillow Lanczos.",
+            )
             return
         self.token_gegl_path_var.set(str(probe.executable))
         self.token_gegl_status_var.set(
-            f"BassAura verificata: {probe.label} · {probe.executable}"
+            f"GEGL verificato: {probe.label} · {probe.executable}"
         )
-        self._invalidate_preflight("Il motore BassAura è stato configurato.")
+        self._invalidate_preflight("Il runtime GEGL è stato configurato.")
 
     def _start_scan(self) -> None:
         if self._scan_thread and self._scan_thread.is_alive():
@@ -715,12 +735,20 @@ class RubraImageForgeApp(tk.Tk):
             duplicate_skips = sum(max(0, len(group.files) - 1) for group in self.report.duplicate_groups)
         overwrite_count = sum(1 for record in self.report.records if record.destination_status == "overwrite")
         pipeline_text = (
-            f"Token BassAura {config.token_config.output_size}×{config.token_config.output_size} · "
+            f"Token {config.token_config.output_size}×{config.token_config.output_size} · "
             f"sfondo {config.token_config.background_mode}"
             if config.pipeline_mode == "token"
             else "Conversione standard"
         )
-        backend_text = "GEGL LoHalo (resize) + Pillow (alpha/WebP)" if config.pipeline_mode == "token" else config.backend
+        if config.pipeline_mode == "token":
+            backend_text = {
+                "auto": "Auto: GEGL LoHalo → Pillow Lanczos fallback",
+                "gegl": "Solo GEGL LoHalo",
+                "lanczos": "Solo Pillow Lanczos",
+            }.get(config.token_config.resize_backend, config.token_config.resize_backend)
+            backend_text += " + Pillow alpha/WebP"
+        else:
+            backend_text = config.backend
         text = (
             f"File pianificati: {self.report.planned_count}\n"
             f"Peso sorgenti pianificate: {human_bytes(self.report.planned_bytes)}\n"
@@ -849,6 +877,7 @@ class RubraImageForgeApp(tk.Tk):
         try:
             return TokenConfig(
                 preset="bassaura",
+                resize_backend=self.token_resize_backend_var.get(),
                 output_size=int(self.token_size_var.get()),
                 background_mode=self.token_background_mode_var.get(),
                 white_threshold=int(self.token_white_threshold_var.get()),

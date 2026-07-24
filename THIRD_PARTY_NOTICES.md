@@ -1,44 +1,30 @@
 # Third-party notices
 
-Rubra Image Forge usa librerie o programmi installati separatamente e non ne incorpora i sorgenti nel pacchetto.
-
-## GEGL
-
-La modalità Token invoca l'eseguibile GEGL come processo esterno per il ridimensionamento con sampler LoHalo, corrispondente all'interpolazione BassAura richiesta.
-
-GEGL non è incluso nello ZIP. Si applica la licenza del progetto GEGL distribuito dall'utente, normalmente LGPL-3.0-or-later per la libreria e i termini applicabili ai componenti installati.
-
-## GIMP
-
-GIMP può fornire l'eseguibile GEGL usato dall'app. GIMP non è incluso nello ZIP e mantiene la propria licenza GPL.
+Rubra Image Forge non incorpora in questa build un runtime GEGL.
 
 ## Pillow
 
-Pillow è usata per:
+Usata per:
 
-- lettura e ispezione delle immagini;
-- gestione RGBA e alpha;
-- estrazione dello sfondo;
-- decontaminazione dei bordi;
-- scrittura e verifica WebP;
-- anteprime Tkinter.
+- lettura immagini;
+- fallback Lanczos;
+- compositing alpha;
+- elaborazione sfondo e bordi;
+- esportazione WebP.
 
-**Pillow non viene usata per il ridimensionamento del token BassAura.**
+Licenza del progetto originale: HPND.
 
-Pillow è distribuita secondo la licenza HPND.
+## GEGL
 
-## Python / Tkinter
+Supporto opzionale tramite processo esterno.
 
-Usati per runtime, filesystem e interfaccia desktop. Si applica la Python Software Foundation License.
+Il sorgente GEGL 0.4.70 allegato contiene:
 
-## cwebp opzionale
+- file `COPYING` con GNU GPL v3;
+- file `COPYING.LESSER` con GNU LGPL v3;
+- progetto Meson dichiarato `GPL3+`;
+- programma a riga di comando GEGL distribuito sotto GPL v3 o successiva.
 
-La modalità standard può usare `cwebp` installato separatamente. Il binario non è incluso. Si applicano le licenze del progetto WebP distribuito dall'utente.
+Questa build non ridistribuisce il binario GEGL né le sue dipendenze. Chi inserisce e redistribuisce un runtime compilato dentro `runtime/gegl/` deve conservare le licenze applicabili e rispettare gli obblighi di distribuzione del componente e delle relative dipendenze.
 
-## Origine storica
-
-Il progetto deriva dall'analisi di `webp-converter 4.1.0` di JacksGong. L'attribuzione Apache 2.0 è conservata in:
-
-```text
-licenses/Apache-2.0-upstream.txt
-```
+Rubra Image Forge comunica con GEGL come programma esterno; il codice dell'app resta sotto la propria licenza dichiarata.

@@ -11,6 +11,7 @@ class TokenConfig:
     """Deterministic settings shared by token preflight, preview and conversion."""
 
     preset: str = "bassaura"
+    resize_backend: str = "auto"
     output_size: int = 256
     background_mode: str = "auto_border"
     white_threshold: int = 240
@@ -26,6 +27,7 @@ class TokenConfig:
     def normalized(self) -> "TokenConfig":
         return TokenConfig(
             preset=self.preset.strip().lower(),
+            resize_backend=self.resize_backend.strip().lower(),
             output_size=int(self.output_size),
             background_mode=self.background_mode.strip().lower(),
             white_threshold=int(self.white_threshold),
@@ -47,6 +49,7 @@ class TokenConfig:
         cfg = self.normalized()
         return {
             "preset": cfg.preset,
+            "resize_backend_requested": cfg.resize_backend,
             "output_size": cfg.output_size,
             "background_mode": cfg.background_mode,
             "white_threshold": cfg.white_threshold,
@@ -56,7 +59,11 @@ class TokenConfig:
             "defringe_strength": cfg.defringe_strength,
             "preserve_existing_alpha": cfg.preserve_existing_alpha,
             "require_transparency": cfg.require_transparency,
-            "resize_engine": "GEGL LoHalo",
+            "resize_engine_policy": {
+                "auto": "GEGL LoHalo se disponibile, altrimenti Pillow Lanczos",
+                "gegl": "Solo GEGL LoHalo",
+                "lanczos": "Solo Pillow Lanczos",
+            }.get(cfg.resize_backend, cfg.resize_backend),
             "gegl_path": str(cfg.gegl_path) if cfg.gegl_path else None,
             "gegl_timeout_seconds": cfg.gegl_timeout_seconds,
         }
@@ -302,7 +309,7 @@ class ScanReport:
     def as_serializable_dict(self) -> dict[str, object]:
         cfg = self.config.normalized()
         return {
-            "schema_version": 3,
+            "schema_version": 4,
             "summary": {
                 "compatible_count": self.compatible_count,
                 "readable_count": self.readable_count,
@@ -457,7 +464,7 @@ class ConversionReport:
 
     def as_serializable_dict(self) -> dict[str, object]:
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "cancelled": self.cancelled,

@@ -1,69 +1,66 @@
-# R3 Token Pipeline Foundation — Specifica tecnica
+# R3a Token Pipeline — Specifica tecnica
 
-## Contratto principale
+## Contratto input/output
 
-Dato un file immagine leggibile, la modalità Token deve restituire un WebP RGBA su canvas 256×256, mantenendo il nome base e senza modificare il sorgente.
+Input:
 
-## Ordine delle operazioni
+- PNG;
+- JPG/JPEG;
+- WebP;
+- altri formati leggibili dalla modalità standard.
 
-1. decode e conversione RGBA;
-2. resize tramite processo esterno GEGL con `scale-size` e `sampler=lohalo`;
-3. centratura su canvas trasparente 256×256;
-4. scelta della strategia alpha;
-5. flood-fill dei candidati di sfondo a partire dal bordo;
-6. alpha morbido sui soli pixel adiacenti al matte;
-7. decontaminazione cromatica;
-8. codifica WebP tramite Pillow;
-9. verifica e pubblicazione atomica.
+Output Token:
 
-## Invarianti
+- WebP;
+- `256×256`;
+- alpha reale;
+- nome base conservato;
+- sorgente invariato.
 
-- `output.width == 256`;
-- `output.height == 256`;
-- formato finale WebP;
-- i dettagli chiari non collegati al bordo non devono essere rimossi dal semplice riconoscimento del bianco;
-- il canale alpha originale non deve essere peggiorato quando `preserve_existing_alpha` è attivo;
-- con `require_transparency` attivo, l'assenza di alpha 0 è un errore;
-- preview e conversione usano la stessa funzione `process_token_image`;
-- il file finale appare soltanto dopo verifica completata.
+## Resize engine policy
 
-## BassAura / GEGL LoHalo
+Campo:
 
-La definizione R3 è congelata:
+```text
+resize_backend
+```
 
-- il motore deve essere un eseguibile GEGL rilevato o selezionato dall’utente;
-- il preflight esegue un probe reale su una mini-immagine;
-- il comando usa l’operazione `scale-size` con `sampler=lohalo`;
-- le proporzioni vengono conservate;
-- il risultato viene centrato su canvas trasparente 256×256 senza ulteriore interpolazione;
-- `GEGL_QUALITY=best`, un solo thread e OpenCL disattivato rendono il processo più ripetibile;
-- non esiste fallback silenzioso ad altri interpolatori;
-- percorso e versione del motore sono registrati.
+Valori:
 
-## Estrazione dello sfondo
+- `auto`;
+- `gegl`;
+- `lanczos`.
 
-### Campionamento
+### Auto
 
-Il bordo viene quantizzato in una palette limitata. Vengono registrati copertura, luminosità media, neutralità e colore mediano.
+Tenta `bassaura_resize()`. In caso di `GeglBackendError`, richiama `_lanczos_resize()` e conserva la diagnostica nel warning.
 
-### Connessione
+### GEGL
 
-Il matte non è un color-key globale: soltanto i pixel candidati raggiungibili dal bordo tramite flood-fill vengono eliminati.
+Ogni errore del backend viene trasformato in `TokenPipelineError` e blocca preflight o conversione.
 
-### Alpha di confine
+### Lanczos
 
-Un primo e un secondo anello di foreground vengono confrontati con la palette. I pixel simili allo sfondo ricevono alpha proporzionale fra distanza hard e soft.
+Non esegue probe né ricerca di GEGL.
 
-### Decontaminazione
+## Aspect fit
 
-I colori semi-trasparenti vengono demattati rispetto al colore di sfondo stimato. I pixel totalmente trasparenti vengono normalizzati a RGBA `(0,0,0,0)`.
+Per entrambi i motori:
 
-## Errori espliciti
+```text
+scale = min(output_size / width, output_size / height)
+```
 
-- immagine illeggibile;
-- configurazione fuori intervallo;
-- preset sconosciuto;
-- nessun alpha 0 quando richiesto;
-- sorgente cambiato dopo il preflight;
-- destinazione inattesa;
-- output vuoto, corrotto, non WebP o di dimensione errata.
+L'immagine viene ridimensionata mantenendo il rapporto e centrata su canvas trasparente.
+
+## Sicurezza
+
+- niente sovrascritture non pianificate;
+- hash sorgente verificabile;
+- temp file unico;
+- sostituzione atomica;
+- controllo WebP;
+- controllo dimensioni;
+- controllo alpha;
+- nessun fallback nascosto;
+- motore effettivo registrato per ogni file.
